@@ -60,7 +60,7 @@ class TroubleshootingPage(unittest.TestCase):
 
     def test_links_into_the_page_and_out_of_it_resolve(self):
         own = anchors(PAGE)
-        for md in sorted((ROOT.parent / "docs").glob("*.md")) + [ROOT.parent / "README.md", ROOT.parent / ".github" / "SECURITY.md"]:
+        for md in sorted((ROOT.parent / "docs").glob("*.md")) + [ROOT.parent / "README.md", ROOT.parent / "README.official.md", ROOT.parent / ".github" / "SECURITY.md"]:
             for target in re.findall(r"\(((?:\.\./)?(?:docs/)?TROUBLESHOOTING\.md#[^)\s]+)\)", md.read_text(encoding="utf-8")):
                 self.assertIn(target.split("#", 1)[1], own, f"{md.name} links to {target}")
         for match in re.finditer(r"\]\(([^)#\s]+)?(#[^)\s]*)?\)", self.text):

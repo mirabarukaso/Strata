@@ -5377,7 +5377,12 @@ def rocblas_generic_libpath(env: dict, cfg: dict, archs: dict[int, str] | None =
     if not alias:
         return None
     key = hashlib.sha1((str(lib.resolve()) + "|" + ",".join(f"{a}={g}" for a, g in sorted(alias.items())) + "|" + str(len(names))).encode()).hexdigest()[:12]
-    base = cache if cache is not None else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "strata" / "rocblas-generic"
+    if cache is not None:
+        base = cache
+    else:
+        from strata_control.paths import portable_path
+        portable = portable_path("cache", "rocblas-generic")
+        base = portable if portable is not None else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "strata" / "rocblas-generic"
     out = base / key
     if not (out / ".complete").exists():
         tmp = base / (key + ".tmp")

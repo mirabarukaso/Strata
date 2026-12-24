@@ -182,6 +182,10 @@ def components_dir(environ=None, *, windows: bool | None = None, home: Path | No
     explicit = environ.get(ENV_DIR)
     if explicit:
         return Path(explicit)
+    from strata_control.paths import portable_path
+    portable = portable_path("components", environ=environ)
+    if portable is not None:
+        return portable
     windows = os.name == "nt" if windows is None else windows
     home = Path.home() if home is None else home
     if windows:

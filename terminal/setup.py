@@ -8030,9 +8030,23 @@ def settings_path() -> Path:
     own = app_settings_file()
     if own is not None:
         return own
+    from strata_control.paths import portable_path
+    portable = portable_path("config", "settings.json")
+    if portable is not None:
+        return portable
     if WIN:
         return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "Strata" / "settings.json"
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "strata" / "settings.json"
+
+
+def default_data_folder() -> Path:
+    """The data folder used when settings.json names none: the portable root's data/, else Strata-data beside this install."""
+    from strata_control.paths import portable_path
+    portable = portable_path("data")
+    if portable is not None:
+        explicit = (os.environ.get("STRATA_DATA_DIR") or "").strip()
+        return Path(explicit).expanduser() if explicit else portable
+    return (strata_folder() if home() == ROOT else home()).parent / "Strata-data"
 
 
 def load_settings() -> dict:
@@ -8172,15 +8186,15 @@ def data_folder(requested: str | None, move: bool = False, yes: bool = True, set
     --data-dir the model files of this folder and of earlier Strata folders on the same drive are gathered into the
     remembered data folder and their configs point there (that is the data folder's own job)."""
     settings = load_settings()
-    remembered = Path(settings["data_dir"]) if settings.get("data_dir") else (strata_folder() if home() == ROOT else home()).parent / "Strata-data"
+    remembered = Path(settings["data_dir"]) if settings.get("data_dir") else default_data_folder()
     dest = Path(requested).expanduser().resolve() if requested else remembered
     from strata_control import folders
     bad = folders.problem(dest)
     if bad and requested:
         fail(folders.without_nothing_changed(bad)[:400], "Nothing was downloaded or changed, and the folder was not saved as your data folder.")
     if bad and settings.get("data_dir"):                # an unusable folder saved earlier: go back to the default and say so; never keep it
-        warn(f"The data folder saved before cannot be used ({bad[0]}) Using {(strata_folder() if home() == ROOT else home()).parent / 'Strata-data'} instead.")
-        remembered = dest = (strata_folder() if home() == ROOT else home()).parent / "Strata-data"
+        warn(f"The data folder saved before cannot be used ({bad[0]}) Using {default_data_folder()} instead.")
+        remembered = dest = default_data_folder()
         settings = {k: v for k, v in settings.items() if k != "data_dir"}
     try:
         dest.mkdir(parents=True, exist_ok=True)
@@ -8267,10 +8281,10 @@ def data_folder_in_place() -> tuple:
     the settings and nothing else: no folder is created, nothing is moved or copied, no setting is saved.  The run
     configs name their model files, so an install made by an earlier Strata starts from where it is."""
     settings = load_settings()
-    dest = Path(settings["data_dir"]) if settings.get("data_dir") else (strata_folder() if home() == ROOT else home()).parent / "Strata-data"
+    dest = Path(settings["data_dir"]) if settings.get("data_dir") else default_data_folder()
     from strata_control import folders
     if settings.get("data_dir") and folders.problem(dest):      # a folder saved earlier that cannot be used: the default, and it is not kept
-        dest = (strata_folder() if home() == ROOT else home()).parent / "Strata-data"
+        dest = default_data_folder()
     return dest, []
 
 

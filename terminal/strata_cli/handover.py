@@ -50,6 +50,10 @@ def components_dir(environ=None) -> Path:
     environ = os.environ if environ is None else environ
     if environ.get("STRATA_COMPONENTS_DIR"):
         return Path(environ["STRATA_COMPONENTS_DIR"])
+    from strata_control.paths import portable_path
+    portable = portable_path("components", environ=environ)
+    if portable is not None:
+        return portable
     home = Path.home()
     if os.name == "nt":
         return Path(environ.get("LOCALAPPDATA") or str(home / "AppData" / "Local")) / "Strata" / "components"

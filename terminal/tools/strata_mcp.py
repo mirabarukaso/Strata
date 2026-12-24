@@ -1366,6 +1366,10 @@ class Strata:
     def settings_path(self) -> Path:
         if os.environ.get("STRATA_SETTINGS_FILE"):
             return Path(os.environ["STRATA_SETTINGS_FILE"])
+        from strata_control.paths import portable_path
+        portable = portable_path("config", "settings.json")
+        if portable is not None:
+            return portable
         if WIN:
             return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "Strata" / "settings.json"
         return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "strata" / "settings.json"
@@ -1378,7 +1382,11 @@ class Strata:
         d = s.get("data_dir") if isinstance(s, dict) else None
         if not d:
             d = (os.environ.get("STRATA_DATA_DIR") or "").strip() or None
-        return Path(d) if d else self.root.parent / "Strata-data"
+        if d:
+            return Path(d)
+        from strata_control.paths import portable_path
+        portable = portable_path("data")
+        return portable if portable is not None else self.root.parent / "Strata-data"
 
     def _candidate_models_dirs(self) -> list[Path]:
         """Folders that hold per-family or per-model subdirs (<data_dir>/models, <data_dir>/Models, STRATA_MODELS_DIR)."""
