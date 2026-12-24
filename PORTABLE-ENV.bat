@@ -6,10 +6,14 @@ rem A dedicated STRATA_* variable that is already set is left alone.
 if not defined STRATA_PORTABLE_CHECKOUT set "STRATA_PORTABLE_CHECKOUT=%~dp0"
 cd /d "%STRATA_PORTABLE_CHECKOUT%"
 
-if not defined STRATA_PORTABLE_ROOT (
-  for %%I in ("%STRATA_PORTABLE_CHECKOUT%..") do set "STRATA_PORTABLE_PARENT=%%~fI"
-  set "STRATA_PORTABLE_ROOT=%STRATA_PORTABLE_PARENT%\Strata-portable"
-)
+if defined STRATA_PORTABLE_ROOT goto :have_root
+rem Default root is the sibling of the checkout: F:\Strata -> F:\Strata-portable.
+rem %CD% inside parentheses is expanded too early, so this stays outside a block.
+pushd "%~dp0.."
+if "%CD:~-1%"=="\" (set "STRATA_PORTABLE_ROOT=%CD%Strata-portable") else (set "STRATA_PORTABLE_ROOT=%CD%\Strata-portable")
+popd
+:have_root
+cd /d "%STRATA_PORTABLE_CHECKOUT%"
 
 set "PYTHONUTF8=1"
 set "PYTHONNOUSERSITE=1"

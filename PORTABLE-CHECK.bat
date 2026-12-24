@@ -21,7 +21,26 @@ echo.
 if exist "%STRATA_PORTABLE_ROOT%\" (
   echo Portable root folder: exists
 ) else (
-  echo Portable root folder: not created yet. PORTABLE-SETUP.bat creates it.
+  echo Portable root folder: not created yet. PORTABLE-MAKE-RUN.bat creates it.
+)
+
+echo.
+if exist "build-portable-sm75\out\strata.exe" (
+  echo Engine: build-portable-sm75\out\strata.exe
+) else if exist "build-portable-sm75\strata.exe" (
+  echo Engine: build-portable-sm75\strata.exe
+) else (
+  echo Engine: missing. Run PORTABLE-BUILD.bat.
+)
+if exist "build-portable-sm75\out\strata-vision.exe" (
+  echo Vision: build-portable-sm75\out\strata-vision.exe
+) else (
+  echo Vision: missing. PORTABLE-BUILD.bat also builds strata-vision.exe for mmproj.
+)
+if exist "dist\START.bat" (
+  echo Dist:   dist\START.bat
+) else (
+  echo Dist:   missing. PORTABLE-MAKE-RUN.bat writes the copyable dist folder.
 )
 
 echo.

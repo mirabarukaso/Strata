@@ -14,7 +14,7 @@ from strata_control import discovery, engine_component, paths, presets, profiles
 REPO = Path(__file__).resolve().parents[3]
 BATS = (
     "PORTABLE-CHECK.bat",
-    "PORTABLE-SETUP.bat",
+    "PORTABLE-MAKE-RUN.bat",
     "PORTABLE-START.bat",
     "PORTABLE-BUILD.bat",
     "PORTABLE-START-OFFLINE.bat",
@@ -125,18 +125,29 @@ class PortablePaths(unittest.TestCase):
                 self.assertNotIn(word, text, f"{name} contains {word}")
             self.assertNotRegex(text, r'(?i)\bcall\b[^\n]*START-HERE\.bat')
         start = (REPO / "PORTABLE-START.bat").read_text(encoding="utf-8", errors="replace")
-        self.assertIn("PORTABLE-SETUP.bat", start)
+        self.assertIn("PORTABLE-MAKE-RUN.bat", start)
+        self.assertIn("START.bat", start)
+        self.assertIn("%DIST%", start)
+        self.assertNotRegex(start, r'(?i)python\.exe[^\n]*setup\.py')
+        self.assertFalse((REPO / "PORTABLE-SETUP.bat").exists())
+        make = (REPO / "PORTABLE-MAKE-RUN.bat").read_text(encoding="utf-8", errors="replace")
+        self.assertIn("portable_make_run.py", make)
+        self.assertIn("--mmproj", make)
+        self.assertNotRegex(make, r'(?i)python\.exe[^\n]*setup\.py')
         offline = (REPO / "PORTABLE-START-OFFLINE.bat").read_text(encoding="utf-8", errors="replace")
         for key in ("STRATA_NO_ACQUIRE=1", "STRATA_NO_AUTO_UPDATE=1", "STRATA_UPDATE_CHECK=0", "STRATA_FEED_MODELS=0"):
             self.assertIn(key, offline)
         build = (REPO / "PORTABLE-BUILD.bat").read_text(encoding="utf-8", errors="replace")
         self.assertIn("v13.5", build)
         self.assertIn("CMAKE_CUDA_ARCHITECTURES=75", build)
+        self.assertIn("strata.exe", build)
+        self.assertIn("strata-vision.exe", build)
+        self.assertIn("%BUILD_DIR%\\out", build.replace("/", "\\"))
         check = (REPO / "PORTABLE-CHECK.bat").read_text(encoding="utf-8", errors="replace")
         self.assertIn("Changes nothing", check)
-        setup = (REPO / "PORTABLE-SETUP.bat").read_text(encoding="utf-8", errors="replace")
-        self.assertIn("--data-dir", setup)
-        self.assertIn(r"terminal\setup.py", setup)
+        self.assertIn("strata.exe", check)
+        self.assertIn("dist\\START.bat", check)
+        self.assertIn("strata-vision.exe", check)
 
 
 if __name__ == "__main__":

@@ -4,29 +4,75 @@ This page is the spec for the `portable` branch. The cover page is [README.md](.
 The file-level change list is [PORTABLE_CHANGES.md](PORTABLE_CHANGES.md). Official install docs
 stay on [INSTALL.md](INSTALL.md) and [SOURCE_INSTALL.md](SOURCE_INSTALL.md).
 
-The branch keeps a source checkout plus the Terminal and `serve`. It does not ship the Tauri app
-or the NSIS installer.
+The branch keeps a source checkout, a locally built engine, and a copyable `dist` folder. It does
+not ship the Tauri app or the NSIS installer, and it does not run `setup.py`.
 
 ## Goal
 
-Keep every Strata-owned write under one root when `STRATA_PORTABLE_ROOT` is set. Leave the
-default paths of `main` unchanged when that variable is unset.
+Start a local model the same way a command-line engine starts: the built exe, the model path, and
+the engine flags. MAKE writes a complete `dist` folder that you can copy. Start scripts inside
+`dist` keep the program, logs, cache, and temp files in that folder. Model and mmproj paths may
+stay outside `dist`.
 
-Default root on the planning PC: `F:\Strata-portable` (sibling of the checkout, not in git).
+Keep every Strata-owned write from that start under one root when `STRATA_PORTABLE_ROOT` is set.
+Leave the default paths of `main` unchanged when that variable is unset.
+
+Default checkout data root on the planning PC: `F:\Strata-portable` (sibling of the checkout, not
+in git). The copyable program folder is `<checkout>\dist`.
 
 ## Layout
 
 ```
-<STRATA_PORTABLE_ROOT>/
-  data/           models, packs, MTP
-  config/         settings.json, profiles, presets, launch-presets, connections
-  components/     engines and Control packages
-  state/          runtime, tuning, time-skip, logs
-  cache/          pip and rocBLAS
-  tmp/            TEMP/TMP for this process only
+<checkout>/build-portable-sm75/out/
+  strata.exe
+  strata-vision.exe
+  cublas64_13.dll, cublasLt64_13.dll, cudart64_13.dll
+<checkout>/dist/
+  START.bat                      HTTP start, confined to dist
+  START-ENGINE.bat               engine --serve only
+  START-OFFLINE.bat
+  ENV.bat                        STRATA_PORTABLE_ROOT = this dist folder
+  engine/                        staged runtime files
+  serve/, tools/, strata_control/, data/
+  tokenizer/                     extracted from a local GGUF; chat_template.jinja when present
+  config/run.json                relative engine paths; absolute model and mmproj paths
+  site-packages/                 Python packages for HTTP
+  state/, cache/, tmp/
 ```
 
-The checkout keeps `terminal/.venv`. Model files do not go on a small system drive.
+Compile folders still hold objects. MAKE copies only the runtime files. Model files stay wherever
+you pass them. They are not copied into `dist`.
+
+## Start flow
+
+1. `PORTABLE-BUILD.bat` writes `build-portable-sm75\out\strata.exe` and `strata-vision.exe`.
+2. `PORTABLE-MAKE-RUN.bat <model-path>` writes `<checkout>\dist`.
+3. `PORTABLE-START.bat` runs `dist\START.bat`.
+4. `PORTABLE-START.bat --engine` runs `dist\START-ENGINE.bat`.
+
+After a copy, run `START.bat` from inside the copied folder. That start does not need the checkout.
+
+`PORTABLE-MAKE-RUN.bat` does not download a model. If the path is missing, it stops.
+
+Default engine args:
+
+```
+--native <model-path> --max-context 32768 --prefill auto
+```
+
+`--serve` is added by the engine-only script, and by `serve/server.py` for HTTP. Do not put
+`--serve` in the JSON `args`.
+
+`--mmproj` sets the vision section. If one `*mmproj*.gguf` sits next to the model, MAKE uses it.
+`--chat-template` copies a Jinja file into `dist\tokenizer\chat_template.jinja`. A GGUF extract
+already writes that file when the model carries a template.
+
+A GGUF can yield a tokenizer with `terminal/tools/strata_tokenizer.py`. HTTP needs
+`tokenizer/vocab.json`. A non-GGUF file needs that tokenizer already present.
+
+The first MAKE-RUN may create `terminal\.venv` and install `terminal/requirements.txt` into the
+venv and into `dist\site-packages`. That is not `setup.py`. HTTP on the copied folder needs
+64-bit Python 3.10 or newer of the same version MAKE used.
 
 ## Path rule
 
@@ -58,6 +104,7 @@ presets, pip cache, and the source model folder would still land in the user pro
 | `PIP_CACHE_DIR` | `<root>\cache\pip` | pip's own cache |
 | `PYTHONNOUSERSITE` | `1` | unset |
 | `TEMP` / `TMP` | `<root>\tmp` for this process | the system temp folder |
+| `STRATA_PORTABLE_ENGINE` | unset; MAKE-RUN then uses `build-portable-sm75\out\strata.exe` | unset |
 
 `state_base()` is `<root>\state` when the portable root is set. Runtime, tuning, and time-skip
 then follow that folder unless their own `STRATA_*` variable is set.
@@ -77,39 +124,35 @@ branch's start path does not run them.
 
 ## What this branch does not do
 
-- Portable mode is not the default.
-- Hugging Face / ModelScope download policy is unchanged.
+- Portable mode is not the default of `main`.
+- Portable scripts do not download a model from Hugging Face or ModelScope.
 - No Tauri WebView2 user folder, and no zero-dependency standalone exe.
 - Python, CUDA, and Visual Studio stay where they are installed.
 - Official `README.md` is renamed to `README.official.md`, not deleted.
 - `docs/lang/` translations are not rewritten.
 - `START-HERE.bat` is not changed.
+- `setup.py` is not the portable start path.
 
 ## Difference from `main`
 
-On `main`, source setup still writes `%APPDATA%\Strata\settings.json`. `setup.py`
-`settings_path()` reads `STRATA_SETTINGS_FILE` and does not read `STRATA_DATA_DIR`.
+On `main`, source setup writes a run config after it fetches an engine and a model.
 
-On this branch, those defaults stay until `STRATA_PORTABLE_ROOT` is set. Then settings, data,
-components, state, profiles, and cache resolve under the root.
+On this branch, the engine is the staged `build-portable-sm75\out\strata.exe`, the model path is
+the one you pass, and MAKE-RUN writes the copyable `dist` folder. `setup.py` is not called.
 
 ## Network
 
 There is no telemetry. See [SAFETY.md](SAFETY.md).
 
-| Host | When it is used | Existing switch |
+| Host | When it is used on this branch | Existing switch |
 | --- | --- | --- |
-| huggingface.co (or `HF_ENDPOINT`) | You install a model, picture reader, or MTP layer | Do not start the install. `STRATA_NO_ACQUIRE=1` refuses downloads. |
-| modelscope.cn / modelscope.ai | Same install, when the download-source setting or `--source modelscope` chooses it | Same as Hugging Face |
-| GitHub Releases of Niko1221/Strata | You install or update an engine; `strata launch` may auto-update a model-shape engine; the launch monitor may read the signed feed once a day | `STRATA_NO_AUTO_UPDATE=1`, `STRATA_UPDATE_CHECK=0` |
-| GitHub (source build extras) | A source setup that fetches llama.cpp or similar helpers | Do not run that setup step |
-| PyPI | First `setup.py` / venv package install | Use an already made `terminal/.venv` |
+| PyPI | First MAKE-RUN, if `terminal\.venv` still needs `requirements.txt` | Use an already made venv |
+| huggingface.co / modelscope.cn | Not used by the portable start scripts. You supply the model file. | Do not run `setup.py` or `strata launch` |
+| GitHub Releases | Not used by MAKE-RUN or START | Do not run the official updater |
 
-This stage does **not** block the network by default. A normal start should still let you
-download a model you asked for. Blocking by default would also hide the daily feed check and
-shape-engine updates that `main` already documents.
+This stage does **not** block the network by default. A first venv install can still reach PyPI.
 
-Optional offline start (`PORTABLE-START-OFFLINE.bat`) sets:
+Optional offline HTTP start (`PORTABLE-START-OFFLINE.bat`) sets:
 
 - `STRATA_NO_ACQUIRE=1`
 - `STRATA_NO_AUTO_UPDATE=1`
@@ -118,22 +161,18 @@ Optional offline start (`PORTABLE-START-OFFLINE.bat`) sets:
 
 ## Planning PC check
 
-Recorded during planning, read-only. This is not a compile result.
+Recorded during planning, then the engine was built on that PC.
 
 - GPU: NVIDIA TITAN RTX 24 GB, driver 621.47, `sm_75`. CUDA 13 supports this card.
 - RAM: about 128 GB.
-- Python 3.13.9 at `C:\Python313`. The checkout had no `terminal\.venv`.
+- Python 3.13.9 at `C:\Python313`.
 - Visual Studio 2022 Build Tools / Community; `vcvars64.bat` present.
-- CMake 4.3.1, Ninja 1.13. Node 24.14.1 and Rust 1.99.1 are unused in this scope.
+- CMake 4.3.1, Ninja 1.13.
 - `nvcc` is CUDA 13.5. `CUDA_PATH` still points at v12.6. A build must pin `CUDA_PATH` and
   `STRATA_NVCC` to v13.5.
 - Disk: C: about 49 GB free, F: about 484 GB free. Models and large caches must not go on C:.
-- No `%LOCALAPPDATA%\Strata`, `%APPDATA%\Strata`, `~\.strata`, or `F:\Strata-data` yet.
-
-A later build on that PC must configure and compile with CUDA 13.5 and `sm_75`. Toolkit version
-detection alone is not a successful build.
-
-The Linux cloud checkout used to write this branch did not re-run that Windows hardware check.
+- Built engine: `build-portable-sm75\strata.exe`. MAKE copies the staged runtime files from
+  `build-portable-sm75\out` into `dist\engine`.
 
 ## Rebase onto `main`
 
@@ -152,7 +191,9 @@ Replay these branch patches after a rebase:
    - `terminal/strata_cli/connections.py` (`connection_dir`)
    - `terminal/serve/server.py` (rocBLAS cache)
    - matching copies: `terminal/strata_cli/handover.py`, `terminal/tools/strata_mcp.py`
-4. Re-add `PORTABLE-ENV.bat` and `PORTABLE-*.bat`. Do not edit `START-HERE.bat`.
+4. Re-add `PORTABLE-ENV.bat`, `PORTABLE-MAKE-RUN.bat`, `terminal/tools/portable_make_run.py`,
+   and the other `PORTABLE-*.bat` files. Do not restore `PORTABLE-SETUP.bat`. Do not edit
+   `START-HERE.bat`.
 5. Point tests that read the official cover at `README.official.md`.
 6. Confirm that with `STRATA_PORTABLE_ROOT` unset, settings, data, components, state, profiles,
    and cache still use the `main` defaults.
