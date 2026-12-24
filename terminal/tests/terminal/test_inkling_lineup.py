@@ -587,7 +587,7 @@ class Credits(unittest.TestCase):
             self.assertNotIn(other, paragraph, other)
 
     def test_the_docs_list_the_five_builds_and_the_gsq_credit(self):
-        readme = (ROOT.parent / "README.md").read_text(encoding="utf-8")
+        readme = (ROOT.parent / "README.official.md").read_text(encoding="utf-8")
         i = readme.index("<b>Inkling 2 Mini</b>")
         section = readme[i:readme.index("</details>", i)]
         self.assertIn("SQ-20 (19.37 GB)", section)

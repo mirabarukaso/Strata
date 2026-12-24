@@ -13,12 +13,16 @@ from strata_control import paths, runtime
 class StatePaths(unittest.TestCase):
     def test_windows_uses_localappdata(self):
         env = {"LOCALAPPDATA": "C:\\Users\\me\\AppData\\Local", "XDG_STATE_HOME": "/ignored"}
+        env.pop("STRATA_PORTABLE_ROOT", None)
         self.assertEqual(paths.state_base(env, windows=True, home=Path("C:\\Users\\other")),
                          Path("C:\\Users\\me\\AppData\\Local") / "Strata")
 
     def test_windows_without_localappdata_falls_back_to_the_profile(self):
         self.assertEqual(paths.state_base({}, windows=True, home=Path("C:\\Users\\me")),
                          Path("C:\\Users\\me") / "AppData" / "Local" / "Strata")
+        self.assertEqual(paths.state_base({"STRATA_PORTABLE_ROOT": r"F:\Strata-portable"}, windows=True,
+                                          home=Path("C:\\Users\\me")),
+                         Path(r"F:\Strata-portable") / "state")
 
     def test_posix_is_unchanged(self):
         self.assertEqual(paths.state_base({"XDG_STATE_HOME": "/x"}, windows=False), Path("/x") / "strata")
@@ -30,6 +34,7 @@ class StatePaths(unittest.TestCase):
             env = {"LOCALAPPDATA": d, "XDG_STATE_HOME": d}
             with mock.patch.dict(os.environ, env):
                 os.environ.pop("STRATA_RUNTIME_DIR", None)
+                os.environ.pop("STRATA_PORTABLE_ROOT", None)
                 self.assertEqual(runtime.runtime_dir(), paths.state_base() / "runtime")
                 self.assertEqual(runtime.runtime_dir().parent.parent, Path(d))
 
@@ -37,6 +42,7 @@ class StatePaths(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             env = {"LOCALAPPDATA": d, "XDG_STATE_HOME": d}
             with mock.patch.dict(os.environ, env):
+                os.environ.pop("STRATA_PORTABLE_ROOT", None)
                 for var in ("STRATA_TUNE_DIR", "STRATA_TIMESKIP_DIR"):
                     os.environ.pop(var, None)
                 self.assertEqual(main(["tune", "list", "--output", "json"]), 0)

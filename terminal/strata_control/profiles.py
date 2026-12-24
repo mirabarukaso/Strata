@@ -39,6 +39,10 @@ def profile_dir() -> Path:
     explicit = os.environ.get("STRATA_PROFILE_DIR")
     if explicit:
         return Path(explicit).expanduser()
+    from strata_control.paths import portable_path
+    portable = portable_path("config", "profiles")
+    if portable is not None:
+        return portable
     if os.name == "nt":
         base = os.environ.get("APPDATA")
         return (Path(base) if base else Path.home() / "AppData" / "Roaming") / "Strata" / "profiles"

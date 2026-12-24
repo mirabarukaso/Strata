@@ -75,11 +75,16 @@ def connection_dir(*, create: bool = False) -> Path:
         directory = Path(explicit).expanduser()
         if not directory.is_absolute():
             raise ConnectionError("STRATA_CONNECTION_DIR must be absolute")
-    elif os.name == "nt":
-        base = os.environ.get("APPDATA")
-        directory = (Path(base) if base else Path.home() / "AppData" / "Roaming") / "Strata" / "connections"
     else:
-        directory = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "strata" / "connections"
+        from strata_control.paths import portable_path
+        portable = portable_path("config", "connections")
+        if portable is not None:
+            directory = portable
+        elif os.name == "nt":
+            base = os.environ.get("APPDATA")
+            directory = (Path(base) if base else Path.home() / "AppData" / "Roaming") / "Strata" / "connections"
+        else:
+            directory = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "strata" / "connections"
     if create:
         _private_mkdir(directory, parents=True, exist_ok=True)
     if directory.exists() or directory.is_symlink():

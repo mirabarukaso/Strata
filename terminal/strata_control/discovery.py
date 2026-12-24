@@ -128,6 +128,10 @@ def own_settings_file(environ=None, *, windows: bool | None = None, home: Path |
     environ = os.environ if environ is None else environ
     if environ.get("STRATA_SETTINGS_FILE"):
         return Path(environ["STRATA_SETTINGS_FILE"])
+    from strata_control.paths import portable_path
+    portable = portable_path("config", "settings.json", environ=environ)
+    if portable is not None:
+        return portable
     home = _home(home)
     if _windows(windows):
         return Path(environ.get("APPDATA") or str(home / "AppData" / "Roaming")) / "Strata" / "settings.json"
@@ -262,6 +266,9 @@ def sync_data_dir(*, environ=None, windows: bool | None = None, home: Path | Non
     environ = os.environ if environ is None else environ
     if in_app_mode(environ):
         return None
+    from strata_control.paths import portable_root
+    if portable_root(environ) is not None:
+        return None                                      # portable mode does not adopt or rewrite the desktop app's data folder
     mine_file = own_settings_file(environ, windows=windows, home=home)
     app_file = app_settings_file(environ, windows=windows, home=home)
     mine, app = _data_dir_entry(mine_file), _data_dir_entry(app_file)
@@ -294,15 +301,24 @@ def data_dir_choices(*, environ=None, windows: bool | None = None, home: Path | 
 def data_dir(default: Path, *, environ=None, windows: bool | None = None, home: Path | None = None) -> tuple[Path, str]:
     """(the data folder, source). Of the Terminal's own setting and the app's folder the one changed last wins (the other file is brought up
     to date); then a ``Documents/Strata`` that holds models; else `default`."""
+    environ = os.environ if environ is None else environ
     sync_data_dir(environ=environ, windows=windows, home=home)
     choices = data_dir_choices(environ=environ, windows=windows, home=home)
+    from strata_control.paths import portable_path, portable_root
+    portable = portable_root(environ) is not None
     for path, source in choices:
         if source == "settings":
             return path, source
+        if portable:
+            continue                                     # portable mode stays under the root unless settings name a folder
         if source == "app" and path.is_dir():
             return path, source
         if source == "documents" and _holds_models(path):
             return path, source
+    if portable:
+        explicit = str(environ.get("STRATA_DATA_DIR") or "").strip()
+        data = portable_path("data", environ=environ)
+        return (Path(explicit).expanduser() if explicit else data), "portable"
     return default, "default"
 
 
