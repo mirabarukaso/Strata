@@ -1025,7 +1025,7 @@ class Runtime:
             assistant["thinking"] = "".join(thinking)
             if timings:
                 assistant["timings"] = timings
-            self.store.save_chat(chat)
+            self.store.save_chat(chat, flush=False)
             if on_event:
                 on_event(
                     "delta",
@@ -1620,8 +1620,11 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        RUNTIME.stop_serve(reason="host exit")
-        httpd.server_close()
+        try:
+            RUNTIME.store.flush_chats()
+        finally:
+            RUNTIME.stop_serve(reason="host exit")
+            httpd.server_close()
     return 0
 
 

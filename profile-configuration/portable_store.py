@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import secrets
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -76,9 +78,23 @@ def inside(root: Path, path: Path) -> Path:
 
 def write_json(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(path)
+    last_error = None
+    for attempt in range(8):
+        try:
+            tmp.replace(path)
+            return
+        except OSError as exc:
+            last_error = exc
+            time.sleep(0.02 * (attempt + 1))
+    try:
+        tmp.unlink()
+    except OSError:
+        pass
+    if last_error is not None:
+        raise last_error
+    raise OSError(f"could not write {path}")
 
 
 def read_json(path: Path, fallback):
@@ -151,6 +167,11 @@ class Store:
         self.attach_dir = inside(self.root, self.chats_dir / "attachments")
         self.chats_dir.mkdir(parents=True, exist_ok=True)
         self.attach_dir.mkdir(parents=True, exist_ok=True)
+        self._chat_lock = threading.Lock()
+        self._chats: dict[str, dict] = {}
+        self._dirty_chats: set[str] = set()
+        self._chat_flushed_at: dict[str, float] = {}
+        self.chat_flush_s = 1.0
 
     def ui(self) -> dict:
         data = read_json(self.ui_path, {})
@@ -252,10 +273,7 @@ class Store:
                 return round(speed, 1)
         tokens = 0.0
         millis = 0.0
-        for path in self.chats_dir.glob("*.json"):
-            chat = read_json(path, None)
-            if not isinstance(chat, dict):
-                continue
+        for chat in self._known_chats():
             for node in (chat.get("nodes") or {}).values():
                 if node.get("role") != "assistant" or node.get("model") != label:
                     continue
@@ -274,8 +292,7 @@ class Store:
             return None
         tokens = 0.0
         millis = 0.0
-        for path in self.chats_dir.glob("*.json"):
-            chat = read_json(path, None)
+        for chat in self._known_chats():
             if not isinstance(chat, dict):
                 continue
             for node in (chat.get("nodes") or {}).values():
@@ -521,11 +538,22 @@ class Store:
             raise ValueError("bad chat id")
         return inside(self.root, self.chats_dir / f"{chat_id}.json")
 
+    def _known_chats(self) -> list[dict]:
+        with self._chat_lock:
+            found = dict(self._chats)
+        for path in self.chats_dir.glob("*.json"):
+            chat_id = path.stem
+            if chat_id in found:
+                continue
+            chat = read_json(path, None)
+            if isinstance(chat, dict) and chat.get("id"):
+                found[str(chat["id"])] = chat
+        return list(found.values())
+
     def list_chats(self) -> list[dict]:
         rows = []
-        for path in self.chats_dir.glob("*.json"):
-            chat = read_json(path, None)
-            if not isinstance(chat, dict) or not chat.get("id"):
+        for chat in self._known_chats():
+            if not chat.get("id"):
                 continue
             rows.append(
                 {
@@ -540,15 +568,58 @@ class Store:
         return rows
 
     def load_chat(self, chat_id: str) -> dict:
+        with self._chat_lock:
+            cached = self._chats.get(chat_id)
+            if isinstance(cached, dict):
+                return cached
         chat = read_json(self.chat_path(chat_id), None)
         if not isinstance(chat, dict):
             raise FileNotFoundError(chat_id)
+        with self._chat_lock:
+            self._chats.setdefault(chat_id, chat)
+            return self._chats[chat_id]
+
+    def save_chat(self, chat: dict, flush: bool = True) -> dict:
+        chat["updated"] = time.time()
+        chat_id = str(chat["id"])
+        with self._chat_lock:
+            self._chats[chat_id] = chat
+            self._dirty_chats.add(chat_id)
+        if flush:
+            self.flush_chat(chat_id)
+        else:
+            self._flush_chat_if_due(chat_id)
         return chat
 
-    def save_chat(self, chat: dict) -> dict:
-        chat["updated"] = time.time()
-        write_json(self.chat_path(chat["id"]), chat)
-        return chat
+    def _flush_chat_if_due(self, chat_id: str) -> None:
+        last = 0.0
+        with self._chat_lock:
+            last = self._chat_flushed_at.get(chat_id, 0.0)
+        if time.time() - last >= self.chat_flush_s:
+            try:
+                self.flush_chat(chat_id)
+            except OSError:
+                return
+
+    def flush_chat(self, chat_id: str) -> None:
+        with self._chat_lock:
+            chat = self._chats.get(chat_id)
+            if not isinstance(chat, dict) or chat_id not in self._dirty_chats:
+                return
+            payload = copy.deepcopy(chat)
+            updated = chat.get("updated")
+        write_json(self.chat_path(chat_id), payload)
+        with self._chat_lock:
+            current = self._chats.get(chat_id)
+            if isinstance(current, dict) and current.get("updated") == updated:
+                self._dirty_chats.discard(chat_id)
+            self._chat_flushed_at[chat_id] = time.time()
+
+    def flush_chats(self) -> None:
+        with self._chat_lock:
+            dirty = list(self._dirty_chats)
+        for chat_id in dirty:
+            self.flush_chat(chat_id)
 
     def new_chat(self, model: str = "") -> dict:
         chat = {
@@ -569,9 +640,15 @@ class Store:
         return self.save_chat(chat)
 
     def remove_chat(self, chat_id: str) -> None:
+        with self._chat_lock:
+            self._chats.pop(chat_id, None)
+            self._dirty_chats.discard(chat_id)
+            self._chat_flushed_at.pop(chat_id, None)
         path = self.chat_path(chat_id)
         if path.is_file():
             path.unlink()
+        for leftover in self.chats_dir.glob(f"{chat_id}.json*.tmp"):
+            leftover.unlink(missing_ok=True)
 
     def add_node(self, chat: dict, *, role: str, content, parent: str | None, model: str = "", extra: dict | None = None) -> dict:
         node_id = uuid.uuid4().hex
@@ -656,10 +733,7 @@ class Store:
         return match if match is not None and match.is_file() else None
 
     def attachment_in_use(self, file_id: str) -> bool:
-        for path in self.chats_dir.glob("*.json"):
-            chat = read_json(path, None)
-            if not isinstance(chat, dict):
-                continue
+        for chat in self._known_chats():
             for node in (chat.get("nodes") or {}).values():
                 for item in node.get("attachments") or []:
                     if str((item or {}).get("id") or "") == file_id:
