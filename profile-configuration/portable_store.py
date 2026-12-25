@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import time
 import uuid
 from pathlib import Path
@@ -34,6 +35,8 @@ UI_DEFAULTS = {
     "last_chat": "",
     "port": 8080,
     "access": "local",
+    "api_key_on": False,
+    "api_key": "",
 }
 TOOL_DEFAULTS = {
     "enabled": True,
@@ -86,6 +89,10 @@ def read_json(path: Path, fallback):
     except (OSError, json.JSONDecodeError):
         return fallback
     return data
+
+
+def new_api_key() -> str:
+    return "sk-strata-" + secrets.token_urlsafe(24)
 
 
 def default_chat_settings() -> dict:
@@ -162,6 +169,8 @@ class Store:
             merged["port"] = 8080
         if merged.get("access") not in ("local", "lan"):
             merged["access"] = "local"
+        merged["api_key_on"] = bool(merged.get("api_key_on"))
+        merged["api_key"] = str(merged.get("api_key") or "")
         return merged
 
     def save_ui(self, patch: dict) -> dict:
@@ -176,6 +185,12 @@ class Store:
         except (TypeError, ValueError):
             data["port"] = 8080
         data["port"] = min(65535, max(1, data["port"]))
+        data["api_key_on"] = bool(data.get("api_key_on"))
+        data["api_key"] = str(data.get("api_key") or "")
+        if patch.get("api_key_rotate"):
+            data["api_key"] = new_api_key()
+        if data["api_key_on"] and not data["api_key"]:
+            data["api_key"] = new_api_key()
         write_json(self.ui_path, data)
         return self.ui()
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -97,9 +98,39 @@ def say(text: str, source: str = "host") -> None:
         print(f"{stamp} [{source}] {raw}", flush=True)
 
 
+SUPPORTED_PARAMETERS = [
+    "max_tokens",
+    "max_completion_tokens",
+    "temperature",
+    "top_p",
+    "top_k",
+    "min_p",
+    "presence_penalty",
+    "frequency_penalty",
+    "repetition_penalty",
+    "stop",
+    "seed",
+    "logit_bias",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "response_format",
+    "reasoning",
+    "reasoning_effort",
+    "enable_thinking",
+    "thinking_budget_tokens",
+    "chat_template_kwargs",
+    "stream",
+    "stream_options",
+    "cache_prompt",
+]
+
+
 def inference_target(path: str) -> str:
     if path in ("/inference/props", "/props"):
         return "/props"
+    if path in ("/inference/health", "/v1/health"):
+        return "/health"
     if path.startswith("/inference/v1/"):
         return "/v1/" + path[len("/inference/v1/") :]
     if path == "/inference/v1":
@@ -112,6 +143,50 @@ def inference_target(path: str) -> str:
     if path == "/inference/anthropic":
         return "/v1/messages"
     return path
+
+
+def model_id_from_path(path: str) -> str | None:
+    for prefix in ("/inference/v1/models/", "/v1/models/", "/models/"):
+        if path.startswith(prefix) and len(path) > len(prefix):
+            return path[len(prefix) :]
+    return None
+
+
+def api_request_body(payload: dict, label: str) -> dict:
+    out = dict(payload)
+    out["model"] = label
+    return out
+
+
+def api_needs_key(path: str) -> bool:
+    if path in ("/health", "/inference/health", "/v1/health"):
+        return False
+    if path in ("/", "/index.html") or path.startswith("/web/") or path.startswith("/api/"):
+        return False
+    roots = (
+        "/inference",
+        "/v1",
+        "/props",
+        "/slots",
+        "/tokenize",
+        "/detokenize",
+        "/metrics",
+        "/status",
+        "/models",
+        "/completion",
+        "/apply-template",
+    )
+    return any(path == root or path.startswith(root + "/") for root in roots)
+
+
+def max_completion_tokens(context) -> int | None:
+    try:
+        size = int(context)
+    except (TypeError, ValueError):
+        return None
+    if size <= 0:
+        return None
+    return min(8192, max(1, size // 4))
 
 
 class Runtime:
@@ -176,21 +251,57 @@ class Runtime:
                 return item["label"]
         raise FileNotFoundError(f"model is missing: {name}")
 
+    def openai_model_record(self, item: dict) -> dict:
+        context = item.get("context")
+        config = self.store.model_home(item["label"]) / "config.json"
+        try:
+            created = int(config.stat().st_mtime)
+        except OSError:
+            created = 0
+        loaded = item["label"] == self.loaded and not self.loading
+        vision = bool(self.vision) if loaded else bool(item.get("vision"))
+        cap = max_completion_tokens(context)
+        return {
+            "id": item["label"],
+            "object": "model",
+            "created": created,
+            "owned_by": "strata",
+            "name": item["name"],
+            "context_length": context,
+            "status": {"value": "loaded" if loaded else "unloaded"},
+            "architecture": {
+                "input_modalities": ["text", "image"] if vision else ["text"],
+                "output_modalities": ["text"],
+            },
+            "supported_parameters": list(SUPPORTED_PARAMETERS),
+            "top_provider": {
+                "context_length": context,
+                "max_completion_tokens": cap,
+            },
+        }
+
     def openai_models(self) -> dict:
-        data = []
+        return {"object": "list", "data": [self.openai_model_record(item) for item in self.store.list_models()]}
+
+    def openai_model(self, model_id: str) -> dict | None:
+        wanted = str(model_id or "").strip()
         for item in self.store.list_models():
-            context = item.get("context")
-            data.append(
-                {
-                    "id": item["label"],
-                    "object": "model",
-                    "owned_by": "strata",
-                    "name": item["name"],
-                    "context_length": context,
-                    "top_provider": {"context_length": context},
-                }
-            )
-        return {"object": "list", "data": data}
+            if wanted in (item["label"], item["name"], item["file"]):
+                return self.openai_model_record(item)
+        return None
+
+    def inference_banner(self) -> str:
+        return "\n".join(
+            [
+                "Strata Portable local service.",
+                "",
+                "OpenAI-compatible API:     /inference/v1",
+                "Anthropic-compatible API:  /inference/anthropic",
+                "Available models:          /inference/v1/models",
+                "llama.cpp-compatible props: /props  (also /inference/props)",
+                "",
+            ]
+        )
 
     def host_health(self) -> dict:
         return {
@@ -348,13 +459,27 @@ class Runtime:
     def host_props(self) -> dict:
         loaded = next((item for item in self.store.list_models() if item["label"] == self.loaded), None)
         context = self.context or (loaded or {}).get("context")
-        return {
+        model = self.loaded or ""
+        props = {
             "n_ctx": context,
             "total_slots": 1,
-            "model": (loaded or {}).get("name") or self.loaded,
             "model_path": (loaded or {}).get("file") or "",
             "default_generation_settings": {"n_ctx": context},
         }
+        if model:
+            props["model"] = model
+            props["model_alias"] = model
+        return props
+
+    def public_props(self) -> dict:
+        props = self._serve_json("/props", timeout=5) if self.serve_port else None
+        if not isinstance(props, dict):
+            props = self.host_props()
+        model = self.loaded or str(props.get("model") or props.get("model_alias") or "")
+        if model:
+            props["model"] = model
+            props.setdefault("model_alias", model)
+        return props
 
     def load_model(self, label: str) -> None:
         label = str(label or "").strip()
@@ -415,9 +540,12 @@ class Runtime:
             str(port),
             "--offline",
             "--no-api-key",
+            "--slot-save-path",
+            str(inside(self.root, self.root / "slots")),
             "--ready-file",
             str(ready),
         ]
+        (self.root / "slots").mkdir(parents=True, exist_ok=True)
         tools = self.store.tools()
         mcp_path = self.store.write_mcp_config(tools)
         if tools.get("mcp_enabled") and tools.get("mcp_servers"):
@@ -533,24 +661,25 @@ class Runtime:
             )
         return found
 
-    def apply_defaults(self, body: dict, label: str, stream: bool | None = True) -> dict:
+    def apply_defaults(self, body: dict, label: str, stream: bool | None = True, chat: bool = True) -> dict:
         defaults = self.store.load_defaults(label)
         out = dict(body)
-        messages = list(out.get("messages") or [])
-        prompt = str(defaults.get("system_prompt") or "")
-        skills = self.store.skills_prompt()
-        if skills:
-            prompt = (prompt + "\n\n" + skills).strip() if prompt else skills
-        if prompt:
-            if messages and messages[0].get("role") == "system":
-                existing = str(messages[0].get("content") or "").strip()
-                if not existing:
-                    messages[0] = {"role": "system", "content": prompt}
-                elif skills and skills not in existing:
-                    messages[0] = {"role": "system", "content": existing + "\n\n" + skills}
-            else:
-                messages.insert(0, {"role": "system", "content": prompt})
-        out["messages"] = messages
+        if chat:
+            messages = list(out.get("messages") or [])
+            prompt = str(defaults.get("system_prompt") or "")
+            skills = self.store.skills_prompt()
+            if skills:
+                prompt = (prompt + "\n\n" + skills).strip() if prompt else skills
+            if prompt:
+                if messages and messages[0].get("role") == "system":
+                    existing = str(messages[0].get("content") or "").strip()
+                    if not existing:
+                        messages[0] = {"role": "system", "content": prompt}
+                    elif skills and skills not in existing:
+                        messages[0] = {"role": "system", "content": existing + "\n\n" + skills}
+                else:
+                    messages.insert(0, {"role": "system", "content": prompt})
+            out["messages"] = messages
         sampling = defaults.get("sampling") or {}
         for key, value in sampling.items():
             if key == "stop":
@@ -739,6 +868,69 @@ class Runtime:
     def mcp_status(self) -> dict:
         data = self._serve_json("/mcp")
         return data if isinstance(data, dict) else {"servers": [], "tools": 0}
+
+    def serve_parent(self) -> Path:
+        if (self.root / "serve" / "frontend.py").is_file():
+            return self.root
+        checkout = HERE.parent if HERE.name == "profile-configuration" else HERE.parent
+        terminal = checkout / "terminal"
+        if (terminal / "serve" / "frontend.py").is_file():
+            return terminal
+        raise FileNotFoundError("serve frontend is missing")
+
+    def template_path(self, label: str) -> Path:
+        home = self.store.model_home(label)
+        for candidate in (home / "tokenizer" / "chat_template.jinja", home / "chat_template.jinja"):
+            if candidate.is_file():
+                return candidate
+        fallback = self.serve_parent() / "serve" / "chat_template.jinja"
+        if fallback.is_file():
+            return fallback
+        raise FileNotFoundError(f"chat template is missing for {label}")
+
+    def render_chat_template(self, label: str, messages: list, tools=None, add_generation_prompt: bool = True) -> str:
+        parent = str(self.serve_parent())
+        if parent not in sys.path:
+            sys.path.insert(0, parent)
+        from serve.frontend import ChatTemplate  # noqa: WPS433
+
+        template = ChatTemplate(self.template_path(label))
+        return template.render(messages, tools=tools, add_generation_prompt=add_generation_prompt)
+
+    def serve_post_json(self, path: str, payload: dict, timeout: float = 60) -> dict:
+        port = self.serve_port
+        if not port:
+            raise RuntimeError("no model is loaded")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data if isinstance(data, dict) else {}
+
+    def count_input_tokens(self, body: dict, dialect: str) -> dict:
+        label = self.resolve_model(str(body.get("model") or ""))
+        self.ensure_loaded(label)
+        if dialect == "responses":
+            raw = body.get("input")
+            if isinstance(raw, str):
+                messages = [{"role": "user", "content": raw}]
+            elif isinstance(raw, list):
+                messages = raw
+            else:
+                messages = list(body.get("messages") or [])
+            if body.get("instructions"):
+                messages = [{"role": "system", "content": str(body.get("instructions"))}] + list(messages)
+            payload = {"messages": messages}
+        else:
+            payload = {"messages": list(body.get("messages") or [])}
+        if body.get("tools"):
+            payload["tools"] = body.get("tools")
+        counted = self.serve_post_json("/v1/tokenize", payload)
+        return {"object": "response.input_tokens", "input_tokens": int(counted.get("count") or 0)}
 
     def _chat_tools_body(self, body: dict) -> dict:
         settings = self.store.tools()
@@ -936,6 +1128,35 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _text(self, code: int, text: str) -> None:
+        body = str(text).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _given_key(self) -> str:
+        header = (self.headers.get("x-api-key") or "").strip()
+        if header:
+            return header
+        auth = (self.headers.get("Authorization") or "").strip()
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        return ""
+
+    def _allow_api(self, path: str) -> bool:
+        ui = runtime().store.ui()
+        if not ui.get("api_key_on") or not api_needs_key(path):
+            return True
+        expected = str(ui.get("api_key") or "")
+        given = self._given_key()
+        if expected and given and len(given) == len(expected) and secrets.compare_digest(given, expected):
+            return True
+        self._json(401, {"error": {"message": "missing or wrong API key", "type": "authentication_error"}})
+        return False
+
     def _sse_begin(self) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -998,6 +1219,8 @@ class Handler(BaseHTTPRequestHandler):
     def _get(self) -> None:
         parsed = urlsplit(self.path)
         path = unquote(parsed.path)
+        if not self._allow_api(path):
+            return
         host = runtime()
         if path in ("/", "/index.html"):
             return self._file(host.web / "index.html")
@@ -1041,33 +1264,48 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(404, {"error": "not found"})
             return self._file(match)
         if path == "/inference":
-            return self._json(
-                200,
-                {
-                    "object": "inference",
-                    "openai": f"http://127.0.0.1:{host.port}/inference/v1",
-                    "health": "/health",
-                    "props": "/props",
-                },
-            )
-        if path in ("/health", "/inference/health"):
+            return self._text(200, host.inference_banner())
+        if path in ("/health", "/inference/health", "/v1/health"):
             if host.serve_port:
                 return self._proxy("GET", "/health")
             return self._json(200, host.host_health())
         if path in ("/props", "/inference/props"):
-            if host.serve_port:
-                return self._proxy("GET", "/props")
-            return self._json(200, host.host_props())
-        if path in ("/v1", "/inference/v1", "/v1/models", "/inference/v1/models"):
+            return self._json(200, host.public_props())
+        if path in ("/v1", "/inference/v1", "/v1/models", "/inference/v1/models", "/models"):
             return self._json(200, host.openai_models())
+        model_id = model_id_from_path(path)
+        if model_id is not None:
+            item = host.openai_model(model_id)
+            if item is None:
+                return self._json(
+                    404,
+                    {
+                        "error": {
+                            "message": f"The model '{model_id}' does not exist",
+                            "type": "invalid_request_error",
+                            "param": "model",
+                            "code": "model_not_found",
+                        }
+                    },
+                )
+            return self._json(200, item)
         mapped = inference_target(path)
-        if mapped.startswith("/v1/") or mapped in ("/health", "/props", "/slots"):
+        if mapped.startswith("/v1/") or mapped in (
+            "/health",
+            "/props",
+            "/slots",
+            "/metrics",
+            "/metrics/prometheus",
+            "/status",
+        ):
             return self._proxy("GET", mapped)
         self._json(404, {"error": "not found"})
 
     def _post(self) -> None:
         parsed = urlsplit(self.path)
         path = unquote(parsed.path)
+        if not self._allow_api(path):
+            return
         host = runtime()
         if path == "/api/load":
             body = self._read_json()
@@ -1136,7 +1374,29 @@ class Handler(BaseHTTPRequestHandler):
                 chat = host.store.rename_chat(chat_id, str(body.get("title") or ""))
                 return self._json(200, host.store.public_chat(chat))
         mapped = inference_target(path)
-        if mapped.startswith("/v1/") or mapped in ("/v1/cancel", "/completion"):
+        if mapped in ("/v1/chat/completions/input_tokens", "/v1/responses/input_tokens"):
+            body = self._read_json()
+            dialect = "responses" if mapped.endswith("/responses/input_tokens") else "chat"
+            return self._json(200, host.count_input_tokens(body, dialect))
+        if mapped == "/apply-template" or path == "/apply-template":
+            body = self._read_json()
+            messages = body.get("messages")
+            if not isinstance(messages, list):
+                raise ValueError("messages is required")
+            label = host.resolve_model(str(body.get("model") or ""))
+            host.ensure_loaded(label)
+            prompt = host.render_chat_template(
+                label,
+                messages,
+                tools=body.get("tools"),
+                add_generation_prompt=bool(body.get("add_generation_prompt", True)),
+            )
+            return self._json(200, {"prompt": prompt})
+        if (
+            mapped.startswith("/v1/")
+            or mapped.startswith("/slots/")
+            or mapped in ("/v1/cancel", "/completion", "/tokenize", "/detokenize", "/apply-template")
+        ):
             return self._proxy("POST", mapped)
         self._json(404, {"error": "not found"})
 
@@ -1197,23 +1457,32 @@ class Handler(BaseHTTPRequestHandler):
     def _proxy(self, method: str, path: str) -> None:
         host = runtime()
         body = self._read_bytes() if method == "POST" else None
-        if method == "POST" and body and path in (
+        load_paths = {
             "/v1/chat/completions",
             "/v1/completions",
             "/v1/messages",
             "/v1/responses",
             "/completion",
-        ):
-            try:
-                payload = json.loads(body.decode("utf-8"))
-            except json.JSONDecodeError:
-                payload = None
-            if isinstance(payload, dict):
-                label = host.resolve_model(str(payload.get("model") or ""))
+            "/tokenize",
+            "/detokenize",
+            "/v1/tokenize",
+            "/v1/detokenize",
+        }
+        if method == "POST" and (path in load_paths or path.startswith("/slots/")):
+            payload = None
+            if body:
+                try:
+                    payload = json.loads(body.decode("utf-8"))
+                except json.JSONDecodeError:
+                    payload = None
+            model_name = str((payload or {}).get("model") or "") if isinstance(payload, dict) else ""
+            if path.startswith("/slots/") or model_name or not host.loaded:
+                label = host.resolve_model(model_name)
                 host.ensure_loaded(label)
-                payload["model"] = label
-                stream = payload["stream"] if "stream" in payload else None
-                body = json.dumps(host.apply_defaults(payload, label, stream=stream)).encode("utf-8")
+            else:
+                label = host.loaded
+            if isinstance(payload, dict) and path in load_paths:
+                body = json.dumps(api_request_body(payload, label)).encode("utf-8")
         port = host.serve_port
         if not port:
             return self._json(503, {"error": {"message": "no model is loaded"}})
@@ -1224,9 +1493,9 @@ class Handler(BaseHTTPRequestHandler):
         req = urllib.request.Request(url, data=body, method=method)
         if body is not None:
             req.add_header("Content-Type", self.headers.get("Content-Type") or "application/json")
-        auth = self.headers.get("Authorization")
-        if auth:
-            req.add_header("Authorization", auth)
+        accept = self.headers.get("Accept")
+        if accept:
+            req.add_header("Accept", accept)
         try:
             resp = urllib.request.urlopen(req, timeout=600)
         except urllib.error.HTTPError as exc:
@@ -1342,7 +1611,7 @@ def main(argv: list[str] | None = None) -> int:
     say(f"Chat is at {url}", "host")
     say(f"API is at http://127.0.0.1:{port}/inference/v1", "host")
     if access == "lan":
-        say("LAN access is on. Other PCs on this network can open the page and the API. There is no API key.", "host")
+        say("LAN access is on. Other PCs on this network can open the page and the API. Turn on the API key on the API page if clients should send one.", "host")
     print(f"Portable Chat: {url}", flush=True)
     if "--no-browser" not in (argv or sys.argv[1:]):
         threading.Timer(0.4, lambda: webbrowser.open(url)).start()

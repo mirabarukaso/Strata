@@ -3,7 +3,11 @@
 import json
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -90,6 +94,8 @@ class PortableChatStore(unittest.TestCase):
         self.assertIn('data-page="models"', page)
         self.assertIn('data-page="api"', page)
         self.assertIn("/inference/v1", page)
+        self.assertIn("api-key-on", page)
+        self.assertIn("Require API key", page)
         self.assertIn("ctx-dial", page)
         self.assertIn("settings-nav", page)
         self.assertIn("Sampling &amp; Penalties", page)
@@ -184,6 +190,20 @@ class PortableChatStore(unittest.TestCase):
             self.assertEqual(omitted["temperature"], 1.0)
             self.assertNotIn("min_p", omitted)
             self.assertNotIn("reasoning_budget_tokens", omitted)
+            raw = runtime.apply_defaults({"prompt": "hi"}, "alpha", stream=None, chat=False)
+            self.assertNotIn("messages", raw)
+            self.assertEqual(raw["temperature"], 1.0)
+            self.assertNotIn("stream", raw)
+            api_body = portable_host.api_request_body(
+                {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 16},
+                "alpha",
+            )
+            self.assertEqual(api_body["model"], "alpha")
+            self.assertEqual(api_body["messages"], [{"role": "user", "content": "hi"}])
+            self.assertEqual(api_body["max_tokens"], 16)
+            self.assertNotIn("temperature", api_body)
+            self.assertNotIn("reasoning_effort", api_body)
+            self.assertNotIn("system_prompt", api_body)
 
     def test_inference_routes_and_model_list(self):
         self.assertEqual(portable_host.inference_target("/inference/v1/chat/completions"), "/v1/chat/completions")
@@ -200,8 +220,30 @@ class PortableChatStore(unittest.TestCase):
             listed = runtime.openai_models()
             self.assertEqual(listed["data"][0]["id"], "alpha")
             self.assertEqual(listed["data"][0]["context_length"], 8192)
+            self.assertEqual(listed["data"][0]["architecture"]["input_modalities"], ["text"])
+            self.assertIn("temperature", listed["data"][0]["supported_parameters"])
+            self.assertEqual(listed["data"][0]["top_provider"]["max_completion_tokens"], 2048)
+            self.assertEqual(runtime.openai_model("Alpha")["id"], "alpha")
+            self.assertIsNone(runtime.openai_model("missing"))
+            self.assertIn("/inference/v1", runtime.inference_banner())
+            self.assertTrue(portable_host.api_needs_key("/inference/v1/models"))
+            self.assertFalse(portable_host.api_needs_key("/health"))
+            self.assertFalse(portable_host.api_needs_key("/api/state"))
+            ui = runtime.store.save_ui({"api_key_on": True})
+            self.assertTrue(ui["api_key_on"])
+            self.assertTrue(ui["api_key"].startswith("sk-strata-"))
+            first = ui["api_key"]
+            rotated = runtime.store.save_ui({"api_key_rotate": True})
+            self.assertNotEqual(rotated["api_key"], first)
             self.assertEqual(runtime.resolve_model("Alpha"), "alpha")
             self.assertEqual(runtime.host_props()["total_slots"], 1)
+            runtime.loaded = "alpha"
+            runtime.context = 8192
+            props = runtime.public_props()
+            self.assertEqual(props["model"], "alpha")
+            self.assertEqual(props["model_alias"], "alpha")
+            runtime.loaded = ""
+            runtime.context = None
             stats = runtime.context_stats()
             self.assertEqual(stats["total"], 8192)
             self.assertEqual(stats["used"], 0)
@@ -231,3 +273,57 @@ class PortableChatStore(unittest.TestCase):
             skills = runtime.store.save_skills({"skills": [{"name": "Brief", "instructions": "Keep answers short.", "enabled": True}]})
             self.assertEqual(skills["skills"][0]["name"], "Brief")
             self.assertIn("Keep answers short.", runtime.store.skills_prompt())
+
+    def test_host_catalog_banner_and_api_key(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / "models" / "alpha").mkdir(parents=True)
+            (root / "models" / "alpha" / "config.json").write_text(
+                json.dumps({"model_name": "Alpha", "args": ["--max-context", "8192"]}),
+                encoding="utf-8",
+            )
+            (root / "web").mkdir()
+            (root / "web" / "index.html").write_text("<html>chat</html>", encoding="utf-8")
+            portable_host.RUNTIME = portable_host.Runtime(root)
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), portable_host.Handler)
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+            def fetch(path, headers=None, method="GET", body=None):
+                req = urllib.request.Request(base + path, data=body, method=method, headers=headers or {})
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return resp.status, resp.headers.get("Content-Type"), resp.read()
+                except urllib.error.HTTPError as exc:
+                    return exc.code, exc.headers.get("Content-Type"), exc.read()
+
+            try:
+                code, kind, raw_body = fetch("/inference")
+                self.assertEqual(code, 200)
+                self.assertIn("text/plain", kind)
+                self.assertIn("/inference/v1/models", raw_body.decode("utf-8"))
+                code, _, raw_body = fetch("/inference/v1/models/alpha")
+                self.assertEqual(code, 200)
+                self.assertEqual(json.loads(raw_body.decode("utf-8"))["id"], "alpha")
+                code, _, _ = fetch("/")
+                self.assertEqual(code, 200)
+                portable_host.RUNTIME.store.save_ui({"api_key_on": True})
+                key = portable_host.RUNTIME.store.ui()["api_key"]
+                code, _, raw_body = fetch("/inference/v1/models")
+                self.assertEqual(code, 401)
+                code, _, raw_body = fetch("/inference/v1/models", {"Authorization": "Bearer " + key})
+                self.assertEqual(code, 200)
+                code, _, _ = fetch("/inference/v1/models", {"x-api-key": key})
+                self.assertEqual(code, 200)
+                code, _, _ = fetch("/health")
+                self.assertEqual(code, 200)
+                code, _, raw_body = fetch("/")
+                self.assertEqual(code, 200)
+                self.assertIn(b"chat", raw_body)
+                code, _, _ = fetch("/api/state")
+                self.assertEqual(code, 200)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+                portable_host.RUNTIME = None

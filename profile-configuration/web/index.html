@@ -190,7 +190,7 @@
       </section>
       <section id="page-api" class="page" hidden>
         <h1>API</h1>
-        <p class="lead">Chat Completions and the models list are at <code>/inference/v1</code>. Loopback needs no API key.</p>
+        <p class="lead">Chat Completions, Responses, Completions, and the models list are at <code>/inference/v1</code>. Requests and replies use UTF-8. The Chat page does not use the API key.</p>
         <article class="card">
           <div class="field">
             <label>Endpoint</label>
@@ -199,7 +199,23 @@
               <button type="button" id="copy-api" class="btn">Copy</button>
             </div>
           </div>
-          <p class="quiet">Also available: <code>/v1/chat/completions</code>, <code>/v1/models</code>, <code>/health</code>, <code>/props</code>, <code>/slots</code>.</p>
+          <div class="field">
+            <label class="switch-row" for="api-key-on">
+              <input id="api-key-on" type="checkbox" role="switch">
+              <span class="switch" aria-hidden="true"></span>
+              <span>Require API key</span>
+            </label>
+            <p class="help">When this is on, compatible API calls need <code>Authorization: Bearer</code> or <code>x-api-key</code>. The Chat page stays open.</p>
+          </div>
+          <div class="field" id="api-key-box" hidden>
+            <label>API key</label>
+            <div class="copy-row">
+              <code id="api-key-value"></code>
+              <button type="button" id="copy-api-key" class="btn">Copy</button>
+              <button type="button" id="rotate-api-key" class="btn">New key</button>
+            </div>
+          </div>
+          <p class="quiet">Also available: <code>/v1/chat/completions</code>, <code>/v1/completions</code>, <code>/v1/responses</code>, <code>/v1/models</code>, <code>/v1/models/{id}</code>, <code>/inference/anthropic/v1/messages</code>, <code>/health</code>, <code>/props</code>, <code>/slots</code>, <code>/metrics</code>, <code>/tokenize</code>, <code>/apply-template</code>.</p>
         </article>
       </section>
       <section id="page-chat" class="page chat-page">
@@ -323,7 +339,7 @@
                   <option value="local">This PC only</option>
                   <option value="lan">This PC and the local network</option>
                 </select>
-                <p class="help">LAN access also starts on the next START.bat. The page and API then have no key.</p>
+                <p class="help">LAN access starts on the next START.bat. The API page switch decides whether clients must send an API key.</p>
               </div>
             </div>
             <div class="settings-section" data-section="display" hidden>
