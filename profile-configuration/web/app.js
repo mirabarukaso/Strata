@@ -450,7 +450,10 @@ function messageHtml(msg) {
       ? actionBtn("copy", msg.id, "Copy") + actionBtn("edit", msg.id, "Edit") + actionBtn("fork", msg.id, "Fork") + branch
       : actionBtn("copy", msg.id, "Copy") + actionBtn("retry", msg.id, "Regenerate") + actionBtn("fork", msg.id, "Fork") + branch;
   const stats = msg.role === "assistant" ? statsRow(msg) : "";
-  return `<article class="msg ${msg.role}" data-id="${msg.id}"><div class="bubble">${body}${atts ? `<div class="msg-atts">${atts}</div>` : ""}</div><div class="meta"><span>${when}</span><span>${escapeText(msg.model || "")}</span>${stats}<span class="actions">${actions}</span></div></article>`;
+  const bubble = msg.role === "user"
+    ? `${atts ? `<div class="msg-atts">${atts}</div>` : ""}${body}`
+    : `${body}${atts ? `<div class="msg-atts">${atts}</div>` : ""}`;
+  return `<article class="msg ${msg.role}" data-id="${msg.id}"><div class="bubble">${bubble}</div><div class="meta"><span>${when}</span><span>${escapeText(msg.model || "")}</span>${stats}<span class="actions">${actions}</span></div></article>`;
 }
 
 function paintLiveMessage(msg) {

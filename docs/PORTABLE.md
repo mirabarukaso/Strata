@@ -131,7 +131,8 @@ The CMake flags for the chosen core are added by the generator. You do not type 
    lists generated models with Load and Stop. Chat shows the loaded model and cannot switch it.
    Replies stream in, files can be dropped on Chat, pending attachments can be removed, and
    sent pictures and files stay visible in history. Click a picture or file to preview it in
-   the Chat page. Edit a user message in its bubble. Thinking stays collapsed until opened.
+   the Chat page. A Chat turn sends that model's system prompt, then that turn's files, then
+   that turn's text. Edit a user message in its bubble. Thinking stays collapsed until opened.
    Chat renders markdown tables and KaTeX formulas. Chat font size is on the Chat page.
    Click the loaded model name to change Chat and Sampling values; leaving the panel saves them.
    Temperature, Top P, and Top K default to 1, 0.95, and 20. Other Chat, Sampling, and Load

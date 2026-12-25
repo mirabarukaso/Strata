@@ -709,8 +709,6 @@ class Runtime:
             attachments = node.get("attachments") or []
             if node.get("role") == "user" and attachments:
                 parts = []
-                if content:
-                    parts.append({"type": "text", "text": content})
                 for item in attachments:
                     path = Path(item.get("path") or "")
                     try:
@@ -734,6 +732,8 @@ class Runtime:
                         except (OSError, UnicodeDecodeError):
                             text = f"[file {item.get('name')}]"
                         parts.append({"type": "text", "text": f"{item.get('name')}:\n{text}"})
+                if content:
+                    parts.append({"type": "text", "text": content})
                 messages.append({"role": "user", "content": parts or content})
             else:
                 messages.append({"role": node.get("role") or "user", "content": content})
