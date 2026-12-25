@@ -27,6 +27,7 @@ def old_shaped_update_bat() -> bytes:
     return text.encode("ascii")
 
 
+@unittest.skipUnless(STUB.is_file(), "portable branch has no UPDATE.bat")
 class Text(unittest.TestCase):
     def test_the_stub_is_there_short_and_calls_the_update(self):
         data = STUB.read_bytes()
@@ -42,6 +43,7 @@ class Text(unittest.TestCase):
         self.assertIn("*.bat text eol=crlf", (REPO / ".gitattributes").read_text(encoding="utf-8"))
 
 
+@unittest.skipUnless(STUB.is_file(), "portable branch has no UPDATE.bat")
 @unittest.skipUnless(sys.platform == "win32" and shutil.which("cmd"), "needs Windows cmd")
 class Run(unittest.TestCase):
     def run_update(self, replace_with):

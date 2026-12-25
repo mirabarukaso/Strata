@@ -1,19 +1,21 @@
 # Strata portable branch
 
-This is the **`portable`** branch of Strata. It builds `strata.exe` from this checkout and starts a
-local model from a copyable `dist` folder. It is not the desktop app, and it is not the official installer.
+This is the **`portable`** branch of Strata. It builds CUDA engine cores from this checkout and
+starts a local model from a copyable output folder outside the repo. It is not the desktop app,
+and it is not the official installer.
 
 The official cover of `main` is kept as [README.official.md](README.official.md). Translations of that
 cover stay in [docs/lang/](docs/lang/).
 
 ## What this branch does
 
-The engine is a command-line program, like llama.cpp. After the build, MAKE writes a complete `dist`
-folder: the engine, the HTTP server files, the tokenizer, and start scripts.
+The engine is a command-line program. `CONFIG.bat` opens a local profile window. That window writes
+compile scripts in this folder. Compile objects, staged engines, the uv environment, and start
+scripts go in the output directory you choose. That folder must be outside the repo.
 
-Copy `dist` to another folder or another PC. Run `START.bat` from inside that folder. The program
-keeps its writes inside `dist`. Model files may stay in another folder; those paths are the only
-outside paths the start scripts use.
+Copy the output directory to another folder or another PC. Run the start scripts from
+`<output>\release`. The program keeps its writes inside the output directory. Model files may stay
+in another folder; those paths are the only outside paths the start scripts use.
 
 This branch does **not** run `setup.py`, `install.ps1`, the NSIS installer, or the Tauri app. It
 does not write uninstall entries, start-with-Windows entries, or the user PATH. It does not
@@ -21,118 +23,114 @@ install Python for you, and it does not download a model.
 
 ## Start here
 
-Use the `PORTABLE-*.bat` files in the source folder.
-
 | File | What it does |
 | --- | --- |
-| `PORTABLE-CHECK.bat` | Checks Python, disk, optional build tools, CUDA 13.5, the staged engine, and `dist`. Changes nothing. |
-| `PORTABLE-BUILD.bat` | Builds `strata.exe` and `strata-vision.exe`, then copies the runtime files to `build-portable-sm75\out`. |
-| `PORTABLE-MAKE-RUN.bat` | Takes a local model path and writes the copyable `dist` folder. Does not download. |
-| `PORTABLE-START.bat` | Starts `dist\START.bat`. `--engine` starts `dist\START-ENGINE.bat`. |
-| `PORTABLE-START-OFFLINE.bat` | Same HTTP start, with the offline switches below. |
+| `CONFIG.bat` | Opens the profile window. Compile and Start are two pages. |
+| `CLEAN.bat` | Deletes leftover repo `build-*` and `dist`, generated `BUILD-*.bat`, and `profile-configuration\out`. The saved output directory, git history, and model files stay. |
+| `BUILD-<core>.bat` | Generated compile script for one engine core. Compiles into the output directory, then stages `<output>\engines\<core>`. |
 
 ```bat
-PORTABLE-CHECK.bat
-PORTABLE-BUILD.bat
-PORTABLE-MAKE-RUN.bat D:\models\MyModel.gguf
-PORTABLE-START.bat
+CONFIG.bat
+BUILD-q4-lite.bat
 ```
 
-After MAKE, `dist` is the folder to copy:
+On the Compile page, pick an engine and generate its `BUILD-<core>.bat`. The window explains the
+core and each compile field. Qwen4-35B-A3B uses `q4-lite`. `q4-mid`, `q4-deep`, and `q4-big` are
+other compiled shapes; details are in [docs/PORTABLE.md](docs/PORTABLE.md#cores). A core that can
+use mmproj has **Also compile vision**. Leave it `OFF` to compile only the model core. Set it
+`ON` to also write and compile `BUILD-vision.bat`. If you start later with an mmproj path and the
+picture reader is missing, the Start check writes `BUILD-vision.bat` and asks you to run it.
+Several cores can sit in the output directory at once:
 
 ```
-dist\
-  START.bat
-  START-ENGINE.bat
-  START-OFFLINE.bat
-  ENV.bat
-  README.txt
-  engine\strata.exe
-  engine\strata-vision.exe
+<output>\
+  build-q4-lite\
+  engines\
+    q4-lite\
+    vision\
+    flash-next\
+  release\
+    START-<label>.bat
+    START-<label>-ENGINE.bat
+    START-<label>-OFFLINE.bat
+    ENV.bat
   serve\
   tools\
   strata_control\
   tokenizer\
-  config\run.json
-  site-packages\
+  config\
+  .venv\
   state\
   cache\
   tmp\
 ```
 
-`START.bat` talks HTTP on `http://127.0.0.1:8080`. `START-ENGINE.bat` loads the model with
-`strata.exe --serve`. That is not the HTTP API.
+On the Start page, set the output directory, pick a staged core, set the model path and the other
+start fields, then generate the start bats. Start generation copies the serve runtime into that
+folder and creates the uv environment there. The window stays usable while that runs. When it
+finishes, a dialog names the start bat to run. `START-<label>.bat` talks HTTP on
+`http://127.0.0.1:8080` unless you change the port. The Start page can save another default port,
+because `8080` is often already in use. `START-<label>-ENGINE.bat` loads the model with the engine
+`--serve` line protocol. That is not the HTTP API.
 
-If the engine or `dist` is missing, start stops and says so. It does not fall back to `setup.py`
-or `START-HERE.bat`.
+The Start page checks compile settings only. It does not open the model. If the staged core does
+not match, start-script generation stops and names the `BUILD-<core>.bat` to run again.
 
-`START-HERE.bat` is unchanged. It is still the mainline source installer.
+If the engine or the output directory is missing, start stops and says so. It does not fall back to `setup.py`.
+
+`START-HERE.bat` is not on this branch. Official source install stays on `main`.
 
 ## Call examples
 
-Text model:
+Qwen4-35B-A3B needs the `q4-lite` core. A `flash_next` engine cannot load that geometry.
 
 ```bat
-PORTABLE-MAKE-RUN.bat D:\models\MyModel.gguf
-dist\START.bat
+CONFIG.bat
+BUILD-q4-lite.bat
 ```
 
-Model with a picture file:
+To read pictures, set **Also compile vision** to `ON` before generating the model bat, or run
+`BUILD-vision.bat` after the Start check asks for it.
+
+Then on the Start page, set an output directory outside the repo, set the model folder or GGUF,
+context `128k` if you want 131072 tokens, and generate the start files.
 
 ```bat
-PORTABLE-MAKE-RUN.bat D:\models\MyModel.gguf --mmproj D:\models\mmproj-MyModel.gguf
-dist\START.bat
+E:\Strata-out\release\START-MyModel.bat
 ```
 
-If `mmproj*.gguf` sits next to the model, MAKE finds that one file. If there is more than one,
-pass `--mmproj`.
+mmproj is optional. Leave the mmproj path empty for a text-only start. Set the mmproj path to
+enable pictures. A chat template next to the model, or inside the GGUF, is copied into
+`<output>\tokenizer`.
 
-Model with its own chat template:
+Copy the output directory and start it there:
 
 ```bat
-PORTABLE-MAKE-RUN.bat D:\models\MyModel.gguf --chat-template D:\models\chat_template.jinja
-dist\START.bat
+xcopy /e /i /y E:\Strata-out F:\Strata-out
+F:\Strata-out\release\START-MyModel.bat
 ```
 
-A GGUF often already carries a chat template. MAKE extracts it into `dist\tokenizer\chat_template.jinja`.
-`--chat-template` replaces that file. A `chat_template.jinja` next to the model is used when you
-do not pass `--chat-template`.
-
-Longer context, another port, and the engine line protocol:
-
-```bat
-PORTABLE-MAKE-RUN.bat D:\models\MyModel.gguf --mmproj D:\models\mmproj-MyModel.gguf --chat-template D:\models\chat_template.jinja --context 65536 --port 8090
-dist\START-ENGINE.bat
-```
-
-Copy `dist` and start it there:
-
-```bat
-xcopy /e /i /y dist E:\Strata-dist
-E:\Strata-dist\START.bat
-```
-
-If you later move the GGUF or mmproj, edit the paths in `dist\config\run.json` and
-`dist\START-ENGINE.bat`. The program files stay inside `dist`.
+If you later move the GGUF or mmproj, edit the paths in `<output>\config\<label>.json` and
+`<output>\release\START-<label>-ENGINE.bat`. The program files stay inside the output directory.
 
 ## HTTP and the engine
 
-`strata.exe --serve` talks a stdin/stdout line protocol. Chat clients and
+The engine `--serve` flag talks a stdin/stdout line protocol. Chat clients and
 `http://127.0.0.1:8080` need `serve\server.py`, which starts the engine and speaks
 OpenAI- and Anthropic-compatible HTTP.
 
-The JSON config is `dist\config\run.json`. Its `args` do not include `--serve`;
-`serve\server.py` adds that flag. A vision section is written when an mmproj file is set.
+The JSON config is `<output>\config\<label>.json`. Its `args` do not include `--serve`;
+`serve\server.py` adds that flag. A vision section is written when vision is on and an mmproj
+file is set.
 
-HTTP needs 64-bit Python 3.10 or newer on the PC. MAKE copies the Python packages into
-`dist\site-packages`. The target PC should use the same Python version that MAKE used.
+HTTP uses the uv virtual environment in `<output>\.venv`. Staging a core or generating start files
+creates that environment with uv and installs `requirements.txt` into it. The first stage needs uv
+on the PC. The target PC should use the same Python version the venv was made with.
 
 ## Environment
 
-`dist\ENV.bat` sets `STRATA_PORTABLE_ROOT` to the `dist` folder itself. Logs, cache, temp files,
-and config stay there. A model path or mmproj path outside `dist` is allowed.
-
-The checkout launchers still use `F:\Strata-portable` for MAKE's own temp and pip cache.
+`<output>\release\ENV.bat` sets `STRATA_PORTABLE_ROOT` to the output folder itself. Logs, cache, temp
+files, and config stay there. A model path or mmproj path outside the output directory is allowed.
 
 Details: [docs/PORTABLE.md](docs/PORTABLE.md).
 File-level changes versus `main`: [docs/PORTABLE_CHANGES.md](docs/PORTABLE_CHANGES.md).
@@ -140,11 +138,10 @@ File-level changes versus `main`: [docs/PORTABLE_CHANGES.md](docs/PORTABLE_CHANG
 ## Network
 
 This branch does **not** block the network by default. There is no telemetry. Model files must
-already be on disk; the portable scripts do not download them.
+already be on disk; the profile app does not download them.
 
-The first `PORTABLE-MAKE-RUN.bat` may use the network to install Python packages into
-`terminal\.venv` and `dist\site-packages`. After that, a normal HTTP start stays local unless you
-point a client at an outside service.
+The first engine stage may use the network so uv can install Python packages into `<output>\.venv`.
+After that, a normal HTTP start stays local unless you point a client at an outside service.
 
 Optional offline HTTP start sets `STRATA_NO_ACQUIRE=1`, `STRATA_NO_AUTO_UPDATE=1`,
 `STRATA_UPDATE_CHECK=0`, and `STRATA_FEED_MODELS=0`. The evaluation is in
