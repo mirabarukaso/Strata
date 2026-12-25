@@ -1,0 +1,233 @@
+"""Portable Chat host, shared history, and per-model defaults stay inside the output folder."""
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+PROFILE = REPO / "profile-configuration"
+if str(PROFILE) not in sys.path:
+    sys.path.insert(0, str(PROFILE))
+
+import portable_host  # noqa: E402
+import portable_store  # noqa: E402
+
+
+class PortableChatStore(unittest.TestCase):
+    def test_history_is_shared_and_defaults_stay_with_each_model(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / "models" / "alpha").mkdir(parents=True)
+            (root / "models" / "beta").mkdir(parents=True)
+            (root / "models" / "alpha" / "config.json").write_text(
+                json.dumps({"model_name": "alpha", "args": ["--max-context", "32768"]}),
+                encoding="utf-8",
+            )
+            (root / "models" / "beta" / "config.json").write_text(
+                json.dumps({"model_name": "beta", "args": ["--max-context", "8192"]}),
+                encoding="utf-8",
+            )
+            store = portable_store.Store(root)
+            alpha = store.save_defaults("alpha", {"system_prompt": "alpha prompt", "sampling": {"temperature": 0.2}})
+            beta = store.save_defaults("beta", {"system_prompt": "beta prompt", "sampling": {"temperature": 0.9}})
+            self.assertEqual(alpha["system_prompt"], "alpha prompt")
+            self.assertEqual(alpha["sampling"]["temperature"], 0.2)
+            self.assertEqual(alpha["sampling"]["top_p"], 0.95)
+            self.assertEqual(alpha["sampling"]["top_k"], 20)
+            self.assertIsNone(alpha["sampling"]["min_p"])
+            self.assertIsNone(alpha["reasoning_budget_tokens"])
+            self.assertEqual(store.load_defaults("beta")["system_prompt"], "beta prompt")
+            self.assertNotEqual(alpha["sampling"]["temperature"], beta["sampling"]["temperature"])
+            chat = store.new_chat("alpha")
+            user = store.add_node(chat, role="user", content="design this", parent=None, model="alpha")
+            store.add_node(chat, role="assistant", content="draft", parent=user["id"], model="alpha")
+            chat["model"] = "beta"
+            store.save_chat(chat)
+            chat["nodes"][chat["current"]]["timings"] = {"predicted_n": 4, "predicted_ms": 100, "predicted_per_second": 40.0}
+            store.save_chat(chat)
+            loaded = store.public_chat(store.load_chat(chat["id"]))
+            self.assertEqual([item["content"] for item in loaded["messages"]], ["design this", "draft"])
+            self.assertEqual(loaded["messages"][1]["timings"]["predicted_per_second"], 40.0)
+            self.assertEqual(store.decode_speed("alpha"), 40.0)
+            self.assertIsNone(store.decode_speed("beta"))
+            store.record_speed("alpha", {"predicted_n": 8, "predicted_ms": 200})
+            self.assertEqual(store.decode_speed("alpha"), 40.0)
+            listed = {item["label"]: item for item in store.list_models()}
+            self.assertEqual(listed["alpha"]["decode_tok_s"], 40.0)
+            self.assertIsNone(listed["beta"]["decode_tok_s"])
+            self.assertEqual(loaded["model"], "beta")
+            self.assertTrue((root / "chats" / f"{chat['id']}.json").is_file())
+            self.assertFalse((root / "models" / "alpha" / "chats").exists())
+
+    def test_paths_cannot_leave_the_output_folder(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw) / "out"
+            root.mkdir()
+            store = portable_store.Store(root)
+            with self.assertRaises(ValueError):
+                store.model_home("../escape")
+            with self.assertRaises(ValueError):
+                portable_store.inside(root, root.parent / "outside.txt")
+            ui = store.save_ui({"font_size": "l", "max_width": 720, "port": 58080, "access": "lan"})
+            self.assertEqual(ui["font_size"], "l")
+            self.assertEqual(ui["port"], 58080)
+            self.assertEqual(ui["access"], "lan")
+            self.assertTrue((root / "ui.json").is_file())
+
+    def test_page_and_host_do_not_use_browser_storage(self):
+        web = PROFILE / "web"
+        for path in web.rglob("*"):
+            if path.suffix.lower() not in {".js", ".html", ".css"}:
+                continue
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("localStorage", text, path.name)
+            self.assertNotIn("indexedDB", text, path.name)
+            self.assertNotIn("serve/web", text, path.name)
+        page = (web / "index.html").read_text(encoding="utf-8")
+        script = (web / "app.js").read_text(encoding="utf-8")
+        self.assertIn('data-page="models"', page)
+        self.assertIn('data-page="api"', page)
+        self.assertIn("/inference/v1", page)
+        self.assertIn("ctx-dial", page)
+        self.assertIn("settings-nav", page)
+        self.assertIn("Sampling &amp; Penalties", page)
+        self.assertIn("Environment", page)
+        self.assertIn("Tools", page)
+        self.assertIn("Skills", page)
+        self.assertIn("About", page)
+        self.assertIn("1.0.0", page)
+        self.assertIn("https://github.com/mirabarukaso/Strata", page)
+        self.assertIn("docs/PORTABLE.md", page)
+        self.assertIn("page-model-settings", page)
+        self.assertIn("loaded-model", page)
+        self.assertIn("Strata Portable", page)
+        self.assertIn("chat-params", page)
+        self.assertNotIn('class="mark"', page)
+        self.assertIn("font-size", page)
+        self.assertIn("drop-mask", page)
+        self.assertIn("preview-layer", page)
+        self.assertIn("preview-close", page)
+        self.assertIn("live-stats", page)
+        self.assertIn("gauge-speeds", page)
+        self.assertIn('class="dark"', page)
+        self.assertNotIn("picker-btn", page)
+        self.assertNotIn("set-font", page)
+        self.assertNotIn("cli-pane", page)
+        self.assertNotIn("/api/cli", script)
+        self.assertIn("text/event-stream", script)
+        self.assertIn("tok/s", script)
+        self.assertIn("Average decode speed", script)
+        self.assertIn("data-model-settings", script)
+        self.assertIn("ondrop", script)
+        self.assertIn("encodeURIComponent", script)
+        self.assertIn("data-att-remove", script)
+        self.assertIn("openPreview", script)
+        self.assertIn("data-edit-box", script)
+        self.assertIn("details class=\"thinking\"", script)
+        self.assertNotIn('prompt("Edit message"', script)
+        self.assertIn("openChatParams", script)
+        markdown = (web / "markdown.js").read_text(encoding="utf-8")
+        self.assertIn("md-table", markdown)
+        self.assertIn("katex", page)
+        self.assertTrue((web / "vendor" / "katex" / "dist" / "katex.min.js").is_file())
+        host = (PROFILE / "portable_host.py").read_text(encoding="utf-8")
+        self.assertTrue((PROFILE / "portable_tools.py").is_file())
+        self.assertIn("127.0.0.1", host)
+        self.assertIn("/inference/v1", host)
+        self.assertIn("/api/context", host)
+        self.assertIn("return_progress", host)
+        self.assertIn("/metrics", host)
+        self.assertIn("text/event-stream", host)
+        self.assertNotIn("load_model(last)", host)
+        self.assertNotIn("stdout\": subprocess.PIPE", host)
+        self.assertNotIn("CREATE_NO_WINDOW", host.split("def _start_serve")[1].split("def _health")[0])
+
+    def test_apply_defaults_fills_missing_request_fields(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / "models" / "alpha").mkdir(parents=True)
+            (root / "models" / "alpha" / "config.json").write_text("{}", encoding="utf-8")
+            runtime = portable_host.Runtime(root)
+            runtime.store.save_defaults(
+                "alpha",
+                {
+                    "system_prompt": "be brief",
+                    "reasoning_budget_tokens": 1024,
+                    "sampling": {"temperature": 0.72, "top_k": 40, "penalty_last_n": 1024},
+                },
+            )
+            body = runtime.apply_defaults({"messages": [{"role": "user", "content": "hi"}]}, "alpha")
+            self.assertEqual(body["messages"][0]["role"], "system")
+            self.assertEqual(body["messages"][0]["content"], "be brief")
+            self.assertEqual(body["temperature"], 0.72)
+            self.assertEqual(body["top_k"], 40)
+            self.assertEqual(body["repeat_last_n"], 1024)
+            self.assertEqual(body["reasoning_budget_tokens"], 1024)
+            kept = runtime.apply_defaults(
+                {"messages": [{"role": "system", "content": "keep"}, {"role": "user", "content": "hi"}], "temperature": 0.1},
+                "alpha",
+            )
+            self.assertEqual(kept["messages"][0]["content"], "keep")
+            self.assertEqual(kept["temperature"], 0.1)
+            blank = runtime.store.save_defaults(
+                "alpha",
+                {"reasoning_budget_tokens": "", "sampling": {"temperature": "", "top_p": "", "top_k": "", "min_p": ""}},
+            )
+            self.assertEqual(blank["sampling"]["temperature"], 1.0)
+            self.assertEqual(blank["sampling"]["top_p"], 0.95)
+            self.assertEqual(blank["sampling"]["top_k"], 20)
+            self.assertIsNone(blank["sampling"]["min_p"])
+            self.assertIsNone(blank["reasoning_budget_tokens"])
+            omitted = runtime.apply_defaults({"messages": [{"role": "user", "content": "hi"}]}, "alpha")
+            self.assertEqual(omitted["temperature"], 1.0)
+            self.assertNotIn("min_p", omitted)
+            self.assertNotIn("reasoning_budget_tokens", omitted)
+
+    def test_inference_routes_and_model_list(self):
+        self.assertEqual(portable_host.inference_target("/inference/v1/chat/completions"), "/v1/chat/completions")
+        self.assertEqual(portable_host.inference_target("/inference/props"), "/props")
+        self.assertEqual(portable_host.inference_target("/inference/anthropic/v1/messages"), "/v1/messages")
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / "models" / "alpha").mkdir(parents=True)
+            (root / "models" / "alpha" / "config.json").write_text(
+                json.dumps({"model_name": "Alpha", "args": ["--max-context", "8192"]}),
+                encoding="utf-8",
+            )
+            runtime = portable_host.Runtime(root)
+            listed = runtime.openai_models()
+            self.assertEqual(listed["data"][0]["id"], "alpha")
+            self.assertEqual(listed["data"][0]["context_length"], 8192)
+            self.assertEqual(runtime.resolve_model("Alpha"), "alpha")
+            self.assertEqual(runtime.host_props()["total_slots"], 1)
+            stats = runtime.context_stats()
+            self.assertEqual(stats["total"], 8192)
+            self.assertEqual(stats["used"], 0)
+            stats = runtime.context_stats("alpha")
+            self.assertEqual(stats["total"], 8192)
+            self.assertEqual(stats["live"]["state"], "idle")
+            self.assertEqual(stats["timings"], {})
+            saved = runtime.store.save_attachment("note.txt", b"hello file")
+            self.assertEqual(saved["kind"], "file")
+            self.assertTrue(saved["url"].startswith("/api/attachments/"))
+            public = runtime.store.public_attachment(saved)
+            self.assertNotIn("path", public)
+            named = runtime.store.save_attachment("笔记.txt", "你好".encode("utf-8"))
+            self.assertEqual(named["name"], "笔记.txt")
+            self.assertEqual(named["kind"], "file")
+            runtime.store.remove_attachment(named["id"])
+            self.assertIsNone(runtime.store.attachment_file(named["id"]))
+            with self.assertRaises(RuntimeError):
+                runtime.require_loaded()
+            load = runtime.store.load_model_settings("alpha")
+            self.assertEqual(load["context"], 8192)
+            saved = runtime.store.save_model_settings("alpha", {"context": 4096, "kv": "int8", "prefill": "auto", "load_mmproj": False})
+            self.assertEqual(saved["context"], 4096)
+            self.assertEqual(saved["kv"], "int8")
+            tools = runtime.store.save_tools({"enabled": True, "mcp_enabled": False, "disabled": ["exec_shell_command"]})
+            self.assertIn("exec_shell_command", tools["disabled"])
+            skills = runtime.store.save_skills({"skills": [{"name": "Brief", "instructions": "Keep answers short.", "enabled": True}]})
+            self.assertEqual(skills["skills"][0]["name"], "Brief")
+            self.assertIn("Keep answers short.", runtime.store.skills_prompt())

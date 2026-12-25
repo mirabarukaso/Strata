@@ -273,14 +273,18 @@ class PortableProfiles(unittest.TestCase):
             offline = written["offline"].read_text(encoding="utf-8")
             self.assertEqual(written["start"].parent, home)
             self.assertIn("STRATA_PORTABLE_ROOT=%STRATA_DIST%", env)
-            self.assertIn(r"%STRATA_DIST%\.venv\Scripts\python.exe", start)
-            self.assertIn(r"models\demo\config.json", start)
             self.assertIn(r"..\..\ENV.bat", start)
             self.assertNotIn("site-packages", env)
             self.assertIn(r"%STRATA_DIST%\.venv", env)
+            self.assertIn(r"%STRATA_DIST%\engines\flash-next\strata.exe", start)
             self.assertIn(r"%STRATA_DIST%\engines\flash-next\strata.exe", engine)
+            self.assertIn(str(model.resolve()), start)
             self.assertIn(str(model.resolve()), engine)
+            self.assertIn("--serve", start)
             self.assertIn("--serve", engine)
+            self.assertNotIn("server.py", start)
+            self.assertNotIn("server.py", engine)
+            self.assertEqual(start, engine)
             self.assertNotIn("setup.py", start)
             self.assertNotIn("setup.py", engine)
             for key in ("STRATA_NO_ACQUIRE=1", "STRATA_NO_AUTO_UPDATE=1", "STRATA_UPDATE_CHECK=0", "STRATA_FEED_MODELS=0"):
@@ -292,7 +296,9 @@ class PortableProfiles(unittest.TestCase):
             self.assertEqual(text_cfg["port"], cfg["port"])
             self.assertEqual(text_cfg["tokenizer"], cfg["tokenizer"])
             text_start = written["text_start"].read_text(encoding="utf-8")
-            self.assertIn(r"models\demo\config-text.json", text_start)
+            self.assertIn("--serve", text_start)
+            self.assertNotIn("server.py", text_start)
+            self.assertNotIn(str(mmproj.resolve()), text_start)
             self.assertTrue((home / "START-TEXT.bat").is_file())
             self.assertTrue((home / "START-TEXT-ENGINE.bat").is_file())
             self.assertTrue((home / "START-TEXT-OFFLINE.bat").is_file())
@@ -317,6 +323,15 @@ class PortableProfiles(unittest.TestCase):
             self.assertFalse((plain / "START-TEXT.bat").exists())
             self.assertTrue((home / "START.bat").is_file())
             self.assertTrue((plain / "START.bat").is_file())
+            workspace = (dist / "START.bat").read_text(encoding="utf-8")
+            self.assertIn("portable_host.py", workspace)
+            self.assertNotIn("serve\\server.py", workspace)
+            self.assertTrue((home / "chat-defaults.json").is_file())
+            self.assertTrue((plain / "chat-defaults.json").is_file())
+            self.assertTrue((dist / "web" / "index.html").is_file())
+            self.assertTrue((dist / "portable" / "portable_host.py").is_file())
+            self.assertTrue((dist / "portable" / "portable_tools.py").is_file())
+            self.assertFalse((dist / "serve" / "web").exists())
 
     def test_qwen4_start_uses_local_prepare_and_blocks_on_core_mismatch(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -383,7 +398,12 @@ class PortableProfiles(unittest.TestCase):
             self.assertIn("--ple-gguf", cfg["args"])
             self.assertIn("qwen4_mtp", cfg)
             self.assertEqual(written["start"].parent, home)
+            start = written["start"].read_text(encoding="utf-8")
             engine = written["engine"].read_text(encoding="utf-8")
+            self.assertIn("--mtp", start)
+            self.assertIn("--serve", start)
+            self.assertNotIn("server.py", start)
+            self.assertEqual(start, engine)
             self.assertIn("--mtp", engine)
             self.assertNotIn("setup.py", engine)
             self.assertFalse((home / "START-TEXT.bat").exists())
@@ -400,6 +420,9 @@ class PortableProfiles(unittest.TestCase):
             self.assertTrue(py.is_file(), py)
             self.assertTrue((dist / ".venv" / ".requirements-ok").is_file())
             self.assertFalse((dist / "site-packages").exists())
+            self.assertTrue((dist / "serve" / "server.py").is_file())
+            self.assertFalse((dist / "serve" / "web").exists())
+            self.assertTrue((REPO / "terminal" / "serve" / "web" / "index.html").is_file())
             done = subprocess.run(
                 [str(py), "-c", "import jinja2, numpy, yaml; print('ok')"],
                 check=False,
@@ -513,6 +536,22 @@ class PortableProfiles(unittest.TestCase):
                 self.assertIn("second", text)
                 self.assertNotIn("keep me", text)
                 self.assertNotIn("first", text)
+
+    def test_runtime_copy_omits_the_official_chat_page(self):
+        with tempfile.TemporaryDirectory() as raw:
+            dist = Path(raw) / "out"
+            official = dist / "serve" / "web"
+            official.mkdir(parents=True)
+            (official / "index.html").write_text("official page", encoding="utf-8")
+            (dist / "serve" / "server.py").write_text("# copied server\n", encoding="utf-8")
+            generate.drop_copied_web(dist)
+            self.assertFalse((dist / "serve" / "web").exists())
+            self.assertEqual((dist / "serve" / "server.py").read_text(encoding="utf-8"), "# copied server\n")
+            copied = Path(raw) / "serve-copy"
+            generate.copy_runtime_tree(REPO / "terminal" / "serve", copied)
+            self.assertTrue((copied / "server.py").is_file())
+            self.assertFalse((copied / "web").exists())
+            self.assertTrue((REPO / "terminal" / "serve" / "web" / "index.html").is_file())
 
     def test_find_mmproj_and_chat_template_beside_the_model(self):
         with tempfile.TemporaryDirectory() as raw:
