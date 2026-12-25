@@ -141,7 +141,13 @@ The CMake flags for the chosen core are added by the generator. You do not type 
    load options, mmproj, context, Chat, and Sampling. Settings uses Environment, Display, Tools,
    Skills, and About. About shows page version 1.0.0 and links to the GitHub repo and the
    portable docs. Environment can change the default port and LAN access; those take effect on the
-   next `START.bat`. The API page shows `http://127.0.0.1:<port>/inference/v1`. Load and
+   next `START.bat`. The API page shows `http://127.0.0.1:<port>/inference/v1`. That page can
+   turn on an API key; the host then generates a random key, and New key replaces it. Compatible
+   API calls need `Authorization: Bearer` or `x-api-key` while the key is on. The Chat page does
+   not use the key. `GET /health` stays open. Chat uses that model's Setting, including the
+   system prompt, Skills, sampling, and reasoning values. External API calls use only the
+   fields in the request; omitted fields keep the model default. `/props` reports the loaded
+   model as `model` and `model_alias`. API requests and replies use UTF-8. Load and
    serve output stays in the `START.bat` window. A model's `START.bat` still loads the engine
    `--serve` line protocol.
 

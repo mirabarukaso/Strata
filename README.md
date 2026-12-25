@@ -95,7 +95,7 @@ dialog names `<output>\START.bat`. That bat opens the portable page and does not
 Chat shows the loaded model, streams replies, and shows a context ring with live tok/s. Models shows a measured
 model's average decode tok/s. Each model's Setting page holds load, mmproj, context, Chat, and Sampling.
 Settings lists Environment, Display, Tools, Skills, and About. About shows page version 1.0.0.
-The API page shows `/inference/v1`. Load and switch output stays in
+The API page shows `/inference/v1` and can turn on a random API key. Load and switch output stays in
 the `START.bat` window. The page sources stay in `profile-configuration/web`. Official
 `terminal/serve/web` is not used. Each model's `START.bat` still loads that model with the engine `--serve`
 line protocol. If this start set an mmproj path, generation also writes `START-TEXT.bat`. That
@@ -156,7 +156,7 @@ Chat and Sampling values; leaving that panel saves them. Temperature, Top P, and
 to 1, 0.95, and 20. Other Setting fields use the model default when empty. Chat font size is on the Chat page. Chat history stays in `<output>\chats`
 and is shared by every model. Chat shows a context ring and live tok/s. Each model's Setting page holds load,
 Chat, and Sampling. Settings lists Environment, Display, Tools, Skills, and About. About shows
-page version 1.0.0 and links to this repo. External clients use `http://127.0.0.1:<port>/inference/v1`. The official
+page version 1.0.0 and links to this repo. External clients use `http://127.0.0.1:<port>/inference/v1`. Those calls use the request fields only. API requests and replies use UTF-8. `/props` names the loaded model in `model`. The API page can require a key for those clients. The official
 chat page is not used. Load output stays in the `START.bat` window.
 
 ## Engine start

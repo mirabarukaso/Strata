@@ -87,7 +87,7 @@ function showPage(page) {
     if (btn.dataset.page === current) btn.setAttribute("aria-current", "page");
     else btn.removeAttribute("aria-current");
   });
-  if (page === "api") $("api-base").textContent = `http://127.0.0.1:${state.port}/inference/v1`;
+  if (page === "api") fillApiPage();
   if (page === "settings") fillSettingsPage();
   if (page === "model-settings") fillModelSettingsPage();
 }
@@ -642,7 +642,7 @@ async function refresh() {
   renderModelsPage();
   renderLoadedModel();
   renderChats();
-  if (state.page === "api") $("api-base").textContent = `http://127.0.0.1:${state.port}/inference/v1`;
+  if (state.page === "api") fillApiPage();
   await refreshContext();
 }
 
@@ -809,6 +809,14 @@ async function fillModelSettingsPage() {
   const data = await api("/api/model-settings/" + label);
   fillModelSettings(data.chat || {}, data.load || {});
   showModelSettingsSection(state.modelSettingsSection);
+}
+
+function fillApiPage() {
+  $("api-base").textContent = `http://127.0.0.1:${state.port}/inference/v1`;
+  const on = Boolean(state.ui && state.ui.api_key_on);
+  $("api-key-on").checked = on;
+  $("api-key-box").hidden = !on;
+  $("api-key-value").textContent = (state.ui && state.ui.api_key) || "";
 }
 
 function fillEnvSettings() {
@@ -1283,6 +1291,17 @@ async function boot() {
   };
   $("copy-api").onclick = async () => {
     await navigator.clipboard.writeText($("api-base").textContent);
+  };
+  $("api-key-on").onchange = async () => {
+    await saveUiSettings({ api_key_on: $("api-key-on").checked });
+    fillApiPage();
+  };
+  $("copy-api-key").onclick = async () => {
+    await navigator.clipboard.writeText($("api-key-value").textContent);
+  };
+  $("rotate-api-key").onclick = async () => {
+    await saveUiSettings({ api_key_on: true, api_key_rotate: true });
+    fillApiPage();
   };
   $("model-find").oninput = () => {
     state.modelsKey = "";
