@@ -22,6 +22,8 @@ from settings import default_port, output_dir, parse_port, validate_output_dir  
 
 SKIP_DIR_NAMES = {"__pycache__", ".pytest_cache", ".mypy_cache", "fixtures", "vision", "trellis"}
 CUDA_DLLS = ("cublas64_13.dll", "cublasLt64_13.dll", "cudart64_13.dll")
+SHARD_NAME = re.compile(r"^(?P<stem>.+)-(?P<no>\d{5})-of-(?P<count>\d{5})\.gguf$", re.I)
+PLE_TENSOR = "per_layer_token_embd.weight"
 
 
 def checkout_root() -> Path:
@@ -287,7 +289,7 @@ def ensure_runtime(dist: Path) -> None:
     req = dist / "requirements.txt"
     if not req.is_file():
         shutil.copy2(terminal / "requirements.txt", req)
-    for folder in ("config", "release", "state", "cache/pip", "cache/uv", "tmp", "tokenizer", "prepare"):
+    for folder in ("config", "release", "models", "state", "cache/pip", "cache/uv", "tmp"):
         (dist / folder).mkdir(parents=True, exist_ok=True)
     ensure_uv_venv(dist, req)
     site = dist / "site-packages"
@@ -359,16 +361,98 @@ def ensure_uv_venv(dist: Path, req: Path) -> Path:
     return py
 
 
+def shard_match(path: Path):
+    return SHARD_NAME.match(path.name)
+
+
+def first_shard(path: Path) -> Path:
+    """Any shard of a split GGUF maps to shard 1. A single file stays itself."""
+    match = shard_match(path)
+    if not match:
+        return path
+    want = f"{match.group('stem')}-00001-of-{match.group('count')}.gguf"
+    direct = path.with_name(want)
+    if direct.is_file():
+        return direct.resolve()
+    for item in path.parent.glob("*.gguf"):
+        if item.name.lower() == want.lower():
+            return item.resolve()
+    raise FileNotFoundError(f"shard 1 is missing: {want}")
+
+
+def gguf_shards(model: Path) -> list[Path]:
+    """Every shard of a split GGUF, in order. A missing sibling is an error."""
+    model = Path(model)
+    match = shard_match(model)
+    if not match:
+        return [model.resolve()]
+    stem = match.group("stem")
+    count = int(match.group("count"))
+    shards = []
+    missing = []
+    for index in range(1, count + 1):
+        want = f"{stem}-{index:05d}-of-{count:05d}.gguf"
+        found = model.parent / want
+        if not found.is_file():
+            hits = [item for item in model.parent.glob("*.gguf") if item.name.lower() == want.lower()]
+            found = hits[0] if hits else None
+        if found is None or not found.is_file():
+            missing.append(want)
+            continue
+        shards.append(found.resolve())
+    if missing:
+        raise FileNotFoundError("missing GGUF shards: " + ", ".join(missing))
+    return shards
+
+
+def gguf_file(path: Path):
+    tools = checkout_root() / "terminal" / "tools"
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    from gguf_reader import GGUFFile  # noqa: WPS433
+
+    return GGUFFile(str(path))
+
+
+def gguf_tensor_names(path: Path) -> list[str]:
+    return [tensor.name for tensor in gguf_file(path).tensors]
+
+
+def gguf_metadata(path: Path) -> dict:
+    return dict(gguf_file(path).metadata)
+
+
+def find_ple_shard(shards: list[Path]) -> Path:
+    """The shard that holds the Qwen4 PLE table. Official start does the same scan."""
+    hits = []
+    for shard in shards:
+        try:
+            names = gguf_tensor_names(shard)
+        except Exception as exc:  # noqa: BLE001
+            if len(shards) == 1:
+                return shards[0]
+            raise FileNotFoundError(f"cannot read GGUF shard {shard.name}: {exc}") from exc
+        if any(name == PLE_TENSOR or name.startswith("per_layer_token_embd") for name in names):
+            hits.append(shard)
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
+        if len(shards) == 1:
+            return shards[0]
+        raise FileNotFoundError("no shard holds per_layer_token_embd.weight")
+    raise FileNotFoundError("more than one shard holds per_layer_token_embd.weight")
+
+
 def resolve_model(path: Path) -> Path:
     path = path.expanduser().resolve()
     if path.is_file():
-        return path
+        return first_shard(path)
     if path.is_dir():
         shards = sorted(path.glob("*.gguf"))
         first = [p for p in shards if "00001-of-" in p.name.lower()]
         pick = first or [p for p in shards if "mmproj" not in p.name.lower()] or shards or sorted(path.glob("*.strata"))
         if pick:
-            return pick[0].resolve()
+            return first_shard(pick[0].resolve())
     raise FileNotFoundError(f"model path not found: {path}")
 
 
@@ -431,14 +515,36 @@ def _run(cmd: list[str]) -> None:
         raise RuntimeError("command failed: " + " ".join(cmd))
 
 
-def prepare_qwen4(model: Path, dist: Path, label: str, mtp: str) -> dict:
+def adopt_legacy_model_files(dist: Path, label: str) -> Path:
+    """Move an older per-label tokenizer and Qwen4 prepare folder into models/<label>."""
+    home = model_home(dist, label)
+    home.mkdir(parents=True, exist_ok=True)
+    moves = (
+        (Path(dist) / "tokenizer" / label / "tokenizer", home / "tokenizer"),
+        (Path(dist) / "prepare" / label, home / "prepare"),
+    )
+    for src, dest in moves:
+        if src.is_dir() and not dest.exists():
+            shutil.move(str(src), str(dest))
+    for leftover in (
+        Path(dist) / "config" / f"{label}.json",
+        Path(dist) / "release" / f"START-{label}.bat",
+        Path(dist) / "release" / f"START-{label}-ENGINE.bat",
+        Path(dist) / "release" / f"START-{label}-OFFLINE.bat",
+    ):
+        if leftover.is_file():
+            leftover.unlink()
+    return home
+
+
+def prepare_qwen4(model: Path, dist: Path, label: str, mtp: str, ple: Path | None = None) -> dict:
     terminal = checkout_root() / "terminal"
     for path in (terminal, terminal / "tools", terminal / "strata_control"):
         if str(path) not in sys.path:
             sys.path.insert(0, str(path))
     from strata_control import qwen4_family
 
-    prep = dist / "prepare" / label
+    prep = model_home(dist, label) / "prepare"
     prep.mkdir(parents=True, exist_ok=True)
     trunk = prep / "trunk40.gguf"
     pack = prep / "pack"
@@ -456,7 +562,7 @@ def prepare_qwen4(model: Path, dist: Path, label: str, mtp: str) -> dict:
         if not (mtp_rt / "dense.bin").is_file():
             tool = terminal / "tools" / "qwen4_mtp_rt.py"
             _run([sys.executable, str(tool), "--gguf", str(model), "--out", str(mtp_rt), "--experts", "native"])
-    return {"trunk": trunk, "ple": model, "pack": pack, "profile": profile, "mtp_rt": mtp_rt}
+    return {"trunk": trunk, "ple": Path(ple) if ple is not None else model, "pack": pack, "profile": profile, "mtp_rt": mtp_rt}
 
 
 def rel_if_inside(path: Path, dist: Path) -> str:
@@ -480,15 +586,22 @@ def python_find_lines() -> list[str]:
     ]
 
 
-def python_server_lines(label: str, port: int) -> list[str]:
-    server = f'"%STRATA_DIST%\\serve\\server.py" --engine strata --config "%STRATA_DIST%\\config\\{label}.json" --port {port} %*'
+def python_server_lines(config_rel: str, port: int) -> list[str]:
+    server = (
+        f'"%STRATA_DIST%\\serve\\server.py" --engine strata --config '
+        f'"%STRATA_DIST%\\{config_rel.replace("/", "\\")}" --port {port} %*'
+    )
     return [f'"%PY%" {server}']
+
+
+def model_home(dist: Path, label: str) -> Path:
+    return Path(dist) / "models" / label
 
 
 def dist_env_lines() -> list[str]:
     return [
         "@echo off",
-        'set "STRATA_DIST=%~dp0.."',
+        'set "STRATA_DIST=%~dp0"',
         'for %%I in ("%STRATA_DIST%") do set "STRATA_DIST=%%~fI"',
         'set "STRATA_PORTABLE_ROOT=%STRATA_DIST%"',
         'set "STRATA_HOME=%STRATA_DIST%"',
@@ -541,41 +654,80 @@ def ensure_start_vision_bat(dist: Path, profile: dict) -> Path | None:
     return write_build_bat("vision", {"cuda_arch": profile.get("cuda_arch") or "75"})
 
 
-def write_start_files(dist: Path, profile: dict) -> dict:
-    spec = engine(profile["core"])
-    if not spec["start_fields"]:
-        raise RuntimeError(f"{profile['core']} is a support core, not a model engine")
-    dist = Path(dist)
-    dist.mkdir(parents=True, exist_ok=True)
-    adopt_legacy_engines(dist)
-    label = slug(profile.get("label") or Path(profile["model"]).stem)
-    model = resolve_model(Path(profile["model"]))
-    mmproj_text = str(profile.get("mmproj") or "").strip()
-    mmproj = find_mmproj(model, mmproj_text) if mmproj_text else None
-    template = find_chat_template(model, profile.get("chat_template") or None)
-    context = parse_context(profile.get("context") or "32k")
-    port = parse_port(profile.get("port") or default_port())
-    vision = str(profile.get("vision") or "off")
-    if mmproj is None:
-        vision = "off"
-    start_profile = {**profile, "label": label, "vision": vision, "mmproj": str(mmproj) if mmproj else ""}
-    ensure_start_vision_bat(dist, start_profile)
-    problems = check_core(dist, start_profile)
-    if problems:
-        raise RuntimeError("\n".join(problems))
+def write_model_bats(
+    home: Path,
+    exe_rel: str,
+    config_rel: str,
+    engine_args: list[str],
+    port: int,
+    *,
+    stem: str = "START",
+) -> dict[str, Path]:
+    start = home / f"{stem}.bat"
+    engine_bat = home / f"{stem}-ENGINE.bat"
+    offline = home / f"{stem}-OFFLINE.bat"
+    write_bat(
+        start,
+        [
+            "@echo off",
+            "setlocal",
+            'cd /d "%~dp0"',
+            'call "%~dp0..\\..\\ENV.bat"',
+            'cd /d "%STRATA_DIST%"',
+            f'if not exist "%STRATA_DIST%\\{exe_rel.replace("/", "\\")}" (',
+            f"  echo engine is missing: {exe_rel}",
+            "  exit /b 1",
+            ")",
+            *python_find_lines(),
+            *python_server_lines(config_rel, port),
+            "exit /b %errorlevel%",
+        ],
+    )
+    write_bat(
+        engine_bat,
+        [
+            "@echo off",
+            "setlocal",
+            'cd /d "%~dp0"',
+            'call "%~dp0..\\..\\ENV.bat"',
+            'cd /d "%STRATA_DIST%"',
+            f'"%STRATA_DIST%\\{exe_rel.replace("/", "\\")}" --serve {engine_arg_line(engine_args)} %*',
+            "exit /b %errorlevel%",
+        ],
+    )
+    write_bat(
+        offline,
+        [
+            "@echo off",
+            "setlocal",
+            'set "STRATA_NO_ACQUIRE=1"',
+            'set "STRATA_NO_AUTO_UPDATE=1"',
+            'set "STRATA_UPDATE_CHECK=0"',
+            'set "STRATA_FEED_MODELS=0"',
+            f'call "%~dp0{stem}.bat" %*',
+            "exit /b %errorlevel%",
+        ],
+    )
+    return {"start": start, "engine": engine_bat, "offline": offline}
 
-    ensure_runtime(dist)
-    tok_home = dist / "tokenizer" / label
-    tokenizer = extract_tokenizer(model, tok_home)
-    if template:
-        shutil.copy2(template, tokenizer / "chat_template.jinja")
 
+def build_start_config(
+    *,
+    spec: dict,
+    profile: dict,
+    dist: Path,
+    label: str,
+    model: Path,
+    context: int,
+    port: int,
+    vision: str,
+    mmproj: Path | None,
+    prepared: dict | None,
+) -> tuple[dict, list[str]]:
     exe_rel = f"engines/{profile['core']}/{spec['exe']}"
-    args: list[str]
-    cfg: dict
-    engine_args: list[str]
+    tok_rel = f"models/{label}/tokenizer"
+    log_name = "state-text.log" if vision == "off" or mmproj is None else "state.log"
     if spec["qwen4"] and model.suffix.lower() == ".gguf":
-        prepared = prepare_qwen4(model, dist, label, str(profile.get("mtp") or "auto"))
         terminal = checkout_root() / "terminal"
         if str(terminal) not in sys.path:
             sys.path.insert(0, str(terminal))
@@ -601,10 +753,10 @@ def write_start_files(dist: Path, profile: dict) -> dict:
             "exe": exe_rel,
             "args": args,
             "cwd": ".",
-            "tokenizer": f"tokenizer/{label}/tokenizer",
+            "tokenizer": tok_rel,
             "model_name": label,
             "arch": "qwen4exp_q4_lite",
-            "log": f"state/{label}.log",
+            "log": f"models/{label}/{log_name}",
             "port": port,
             **qwen4_family.effort_keys(profile.get("effort") or "low"),
         }
@@ -623,12 +775,11 @@ def write_start_files(dist: Path, profile: dict) -> dict:
             "exe": exe_rel,
             "args": args,
             "cwd": ".",
-            "tokenizer": f"tokenizer/{label}/tokenizer",
+            "tokenizer": tok_rel,
             "model_name": label,
-            "log": f"state/{label}.log",
+            "log": f"models/{label}/{log_name}",
             "port": port,
         }
-
     if vision != "off" and mmproj is not None:
         cfg["vision"] = {
             "exe": "engines/vision/strata-vision.exe",
@@ -636,58 +787,134 @@ def write_start_files(dist: Path, profile: dict) -> dict:
             "model": str(model),
             "gpu": vision == "gpu",
         }
+    return cfg, engine_args
 
-    cfg_path = dist / "config" / f"{label}.json"
+
+def write_start_files(dist: Path, profile: dict) -> dict:
+    spec = engine(profile["core"])
+    if not spec["start_fields"]:
+        raise RuntimeError(f"{profile['core']} is a support core, not a model engine")
+    dist = Path(dist)
+    dist.mkdir(parents=True, exist_ok=True)
+    adopt_legacy_engines(dist)
+    label = slug(profile.get("label") or Path(profile["model"]).stem)
+    model = resolve_model(Path(profile["model"]))
+    shards = gguf_shards(model) if model.suffix.lower() == ".gguf" else [model]
+    ple = find_ple_shard(shards) if spec["qwen4"] and model.suffix.lower() == ".gguf" else model
+    detected = None
+    try:
+        from check import detect_model_core
+
+        detected = detect_model_core(model)
+    except Exception:  # noqa: BLE001
+        detected = None
+    if detected and detected.get("core") and detected["core"] != profile["core"]:
+        raise RuntimeError(
+            f"this model needs {detected['core']}, start profile wants {profile['core']}. "
+            f"{detected.get('note') or ''}".strip()
+        )
+    mmproj_text = str(profile.get("mmproj") or "").strip()
+    mmproj = find_mmproj(model, mmproj_text) if mmproj_text else None
+    template = find_chat_template(model, profile.get("chat_template") or None)
+    context = parse_context(profile.get("context") or "32k")
+    port = parse_port(profile.get("port") or default_port())
+    vision = str(profile.get("vision") or "off")
+    if mmproj is None:
+        vision = "off"
+    start_profile = {**profile, "label": label, "vision": vision, "mmproj": str(mmproj) if mmproj else ""}
+    ensure_start_vision_bat(dist, start_profile)
+    problems = check_core(dist, start_profile)
+    if problems:
+        raise RuntimeError("\n".join(problems))
+
+    ensure_runtime(dist)
+    home = adopt_legacy_model_files(dist, label)
+    tokenizer = extract_tokenizer(model, home)
+    if template:
+        shutil.copy2(template, tokenizer / "chat_template.jinja")
+
+    prepared = None
+    if spec["qwen4"] and model.suffix.lower() == ".gguf":
+        prepared = prepare_qwen4(model, dist, label, str(profile.get("mtp") or "auto"), ple=ple)
+
+    cfg, engine_args = build_start_config(
+        spec=spec,
+        profile=profile,
+        dist=dist,
+        label=label,
+        model=model,
+        context=context,
+        port=port,
+        vision=vision,
+        mmproj=mmproj,
+        prepared=prepared,
+    )
+    config_name = "config.json"
+    cfg_path = home / config_name
     cfg_path.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
-    env_bat = dist / "release" / "ENV.bat"
-    write_bat(env_bat, dist_env_lines())
-    start = dist / "release" / f"START-{label}.bat"
-    engine_bat = dist / "release" / f"START-{label}-ENGINE.bat"
-    offline = dist / "release" / f"START-{label}-OFFLINE.bat"
+    write_bat(dist / "ENV.bat", dist_env_lines())
     write_bat(
-        start,
-        [
-            "@echo off",
-            "setlocal",
-            'cd /d "%~dp0"',
-            'call "%~dp0ENV.bat"',
-            'cd /d "%STRATA_DIST%"',
-            f'if not exist "%STRATA_DIST%\\{exe_rel.replace("/", "\\")}" (',
-            f"  echo engine is missing: {exe_rel}",
-            "  exit /b 1",
-            ")",
-            *python_find_lines(),
-            *python_server_lines(label, port),
-            "exit /b %errorlevel%",
-        ],
+        dist / "release" / "ENV.bat",
+        ["@echo off", 'call "%~dp0..\\ENV.bat"', "goto :eof"],
     )
-    write_bat(
-        engine_bat,
-        [
-            "@echo off",
-            "setlocal",
-            'cd /d "%~dp0"',
-            'call "%~dp0ENV.bat"',
-            'cd /d "%STRATA_DIST%"',
-            f'"%STRATA_DIST%\\{exe_rel.replace("/", "\\")}" --serve {engine_arg_line(engine_args)} %*',
-            "exit /b %errorlevel%",
-        ],
-    )
-    write_bat(
-        offline,
-        [
-            "@echo off",
-            "setlocal",
-            'set "STRATA_NO_ACQUIRE=1"',
-            'set "STRATA_NO_AUTO_UPDATE=1"',
-            'set "STRATA_UPDATE_CHECK=0"',
-            'set "STRATA_FEED_MODELS=0"',
-            f'call "%~dp0START-{label}.bat" %*',
-            "exit /b %errorlevel%",
-        ],
-    )
-    save_profile("start", label, {**profile, "label": label, "model": str(model)})
-    return {"config": cfg_path, "start": start, "engine": engine_bat, "offline": offline, "label": label}
+    exe_rel = f"engines/{profile['core']}/{spec['exe']}"
+    written = write_model_bats(home, exe_rel, f"models/{label}/{config_name}", engine_args, port)
+    text_written = None
+    if mmproj is not None and vision != "off":
+        text_cfg, text_engine_args = build_start_config(
+            spec=spec,
+            profile=profile,
+            dist=dist,
+            label=label,
+            model=model,
+            context=context,
+            port=port,
+            vision="off",
+            mmproj=None,
+            prepared=prepared,
+        )
+        text_cfg_path = home / "config-text.json"
+        text_cfg_path.write_text(json.dumps(text_cfg, indent=1), encoding="utf-8")
+        text_written = write_model_bats(
+            home,
+            exe_rel,
+            f"models/{label}/config-text.json",
+            text_engine_args,
+            port,
+            stem="START-TEXT",
+        )
+    saved = {
+        **profile,
+        "label": label,
+        "model": str(model),
+        "shards": [str(path) for path in shards],
+        "ple": str(ple),
+    }
+    save_profile("start", label, saved)
+    (home / "profile.json").write_text(json.dumps(saved, indent=1), encoding="utf-8")
+    result = {
+        "config": cfg_path,
+        "start": written["start"],
+        "engine": written["engine"],
+        "offline": written["offline"],
+        "label": label,
+        "home": home,
+    }
+    if text_written is not None:
+        result["text_config"] = home / "config-text.json"
+        result["text_start"] = text_written["start"]
+        result["text_engine"] = text_written["engine"]
+        result["text_offline"] = text_written["offline"]
+    else:
+        for leftover in (
+            home / "config-text.json",
+            home / "START-TEXT.bat",
+            home / "START-TEXT-ENGINE.bat",
+            home / "START-TEXT-OFFLINE.bat",
+        ):
+            if leftover.is_file():
+                leftover.unlink()
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:

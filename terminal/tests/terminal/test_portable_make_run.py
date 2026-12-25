@@ -1,6 +1,7 @@
 """Profile catalog, compile bats, start bats, and core-setting checks for the portable branch."""
 
 import json
+import struct
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,32 @@ def _stamp(core: str, **extra) -> dict:
     }
     stamp.update(extra)
     return stamp
+
+
+def _write_gguf(path: Path, tensors: tuple[str, ...] = (), metadata: dict | None = None) -> Path:
+    buf = bytearray(b"GGUF")
+    kv = metadata or {}
+    buf += struct.pack("<IQQ", 3, len(tensors), len(kv))
+
+    def put_str(text: str) -> None:
+        raw = text.encode("utf-8")
+        buf.extend(struct.pack("<Q", len(raw)))
+        buf.extend(raw)
+
+    for key, value in kv.items():
+        put_str(key)
+        if isinstance(value, str):
+            buf += struct.pack("<I", 8)
+            put_str(value)
+        elif isinstance(value, int):
+            buf += struct.pack("<II", 4, value)
+        else:
+            raise TypeError(key)
+    for index, name in enumerate(tensors):
+        put_str(name)
+        buf += struct.pack("<IQQIQ", 2, 16, 16, 0, index * 1024)
+    path.write_bytes(bytes(buf))
+    return path
 
 
 def _plant_core(dist: Path, core: str, **extra) -> None:
@@ -230,22 +257,25 @@ class PortableProfiles(unittest.TestCase):
                     mock.patch.object(generate, "ensure_runtime", side_effect=fake_runtime), \
                     mock.patch.object(generate, "save_profile"):
                 written = generate.write_start_files(dist, profile)
-            cfg = json.loads((dist / "config" / "demo.json").read_text(encoding="utf-8"))
+            home = dist / "models" / "demo"
+            cfg = json.loads((home / "config.json").read_text(encoding="utf-8"))
             self.assertEqual(cfg["exe"], "engines/flash-next/strata.exe")
             self.assertEqual(cfg["cwd"], ".")
-            self.assertEqual(cfg["tokenizer"], "tokenizer/demo/tokenizer")
+            self.assertEqual(cfg["tokenizer"], "models/demo/tokenizer")
             self.assertEqual(cfg["vision"]["mmproj"], str(mmproj.resolve()))
             self.assertEqual(cfg["vision"]["exe"], "engines/vision/strata-vision.exe")
             self.assertNotIn("--serve", cfg["args"])
             self.assertIn("131072", cfg["args"])
-            self.assertEqual((dist / "tokenizer" / "demo" / "tokenizer" / "chat_template.jinja").read_text(encoding="utf-8"), "mine")
+            self.assertEqual((home / "tokenizer" / "chat_template.jinja").read_text(encoding="utf-8"), "mine")
             start = written["start"].read_text(encoding="utf-8")
-            env = (dist / "release" / "ENV.bat").read_text(encoding="utf-8")
+            env = (dist / "ENV.bat").read_text(encoding="utf-8")
             engine = written["engine"].read_text(encoding="utf-8")
             offline = written["offline"].read_text(encoding="utf-8")
-            self.assertEqual(written["start"].parent, dist / "release")
+            self.assertEqual(written["start"].parent, home)
             self.assertIn("STRATA_PORTABLE_ROOT=%STRATA_DIST%", env)
             self.assertIn(r"%STRATA_DIST%\.venv\Scripts\python.exe", start)
+            self.assertIn(r"models\demo\config.json", start)
+            self.assertIn(r"..\..\ENV.bat", start)
             self.assertNotIn("site-packages", env)
             self.assertIn(r"%STRATA_DIST%\.venv", env)
             self.assertIn(r"%STRATA_DIST%\engines\flash-next\strata.exe", engine)
@@ -256,6 +286,17 @@ class PortableProfiles(unittest.TestCase):
             for key in ("STRATA_NO_ACQUIRE=1", "STRATA_NO_AUTO_UPDATE=1", "STRATA_UPDATE_CHECK=0", "STRATA_FEED_MODELS=0"):
                 self.assertIn(key, offline)
             self.assertTrue((dist / "engines" / "flash-next" / "strata.exe").is_file())
+            text_cfg = json.loads((home / "config-text.json").read_text(encoding="utf-8"))
+            self.assertNotIn("vision", text_cfg)
+            self.assertNotIn("--vision", text_cfg["args"])
+            self.assertEqual(text_cfg["port"], cfg["port"])
+            self.assertEqual(text_cfg["tokenizer"], cfg["tokenizer"])
+            text_start = written["text_start"].read_text(encoding="utf-8")
+            self.assertIn(r"models\demo\config-text.json", text_start)
+            self.assertTrue((home / "START-TEXT.bat").is_file())
+            self.assertTrue((home / "START-TEXT-ENGINE.bat").is_file())
+            self.assertTrue((home / "START-TEXT-OFFLINE.bat").is_file())
+            self.assertNotIn(str(mmproj.resolve()), (home / "START-TEXT-ENGINE.bat").read_text(encoding="utf-8"))
 
             text_profile = {
                 **catalog.start_defaults("flash-next"),
@@ -269,9 +310,13 @@ class PortableProfiles(unittest.TestCase):
                     mock.patch.object(generate, "ensure_runtime", side_effect=fake_runtime), \
                     mock.patch.object(generate, "save_profile"):
                 generate.write_start_files(dist, text_profile)
-            text_cfg = json.loads((dist / "config" / "plain.json").read_text(encoding="utf-8"))
+            plain = dist / "models" / "plain"
+            text_cfg = json.loads((plain / "config.json").read_text(encoding="utf-8"))
             self.assertNotIn("vision", text_cfg)
             self.assertNotIn("--vision", text_cfg["args"])
+            self.assertFalse((plain / "START-TEXT.bat").exists())
+            self.assertTrue((home / "START.bat").is_file())
+            self.assertTrue((plain / "START.bat").is_file())
 
     def test_qwen4_start_uses_local_prepare_and_blocks_on_core_mismatch(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -315,22 +360,33 @@ class PortableProfiles(unittest.TestCase):
                 (Path(dist_path) / "release").mkdir(exist_ok=True)
                 (Path(dist_path) / "config").mkdir(exist_ok=True)
 
-            def fake_prepare(model_path, dist_path, label, mtp_mode):
-                return {"trunk": trunk, "ple": model, "pack": pack, "profile": profile_file, "mtp_rt": mtp}
+            def fake_prepare(model_path, dist_path, label, mtp_mode, ple=None):
+                prep_now = Path(dist_path) / "models" / label / "prepare"
+                return {
+                    "trunk": prep_now / "trunk40.gguf",
+                    "ple": Path(ple) if ple is not None else model,
+                    "pack": prep_now / "pack",
+                    "profile": prep_now / "expert-profile-40x256.bin",
+                    "mtp_rt": prep_now / "mtp-rt",
+                }
 
             with mock.patch.object(generate, "extract_tokenizer", side_effect=fake_extract), \
                     mock.patch.object(generate, "ensure_runtime", side_effect=fake_runtime), \
                     mock.patch.object(generate, "prepare_qwen4", side_effect=fake_prepare), \
                     mock.patch.object(generate, "save_profile"):
                 written = generate.write_start_files(dist, {**profile, "mtp": "auto"})
-            cfg = json.loads((dist / "config" / "qwen4.json").read_text(encoding="utf-8"))
+            home = dist / "models" / "qwen4"
+            self.assertTrue((home / "prepare" / "trunk40.gguf").is_file())
+            cfg = json.loads((home / "config.json").read_text(encoding="utf-8"))
             self.assertEqual(cfg["exe"], "engines/q4-lite/strata.exe")
             self.assertNotIn("--serve", cfg["args"])
             self.assertIn("--ple-gguf", cfg["args"])
             self.assertIn("qwen4_mtp", cfg)
+            self.assertEqual(written["start"].parent, home)
             engine = written["engine"].read_text(encoding="utf-8")
             self.assertIn("--mtp", engine)
             self.assertNotIn("setup.py", engine)
+            self.assertFalse((home / "START-TEXT.bat").exists())
 
     def test_ensure_runtime_makes_a_uv_venv(self):
         try:
@@ -352,6 +408,111 @@ class PortableProfiles(unittest.TestCase):
             )
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertIn("ok", done.stdout)
+
+    def test_split_gguf_writes_the_ple_shard_into_the_start_config(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            folder = root / "models"
+            folder.mkdir()
+            shard1 = folder / "qwen4-00001-of-00002.gguf"
+            shard2 = folder / "qwen4-00002-of-00002.gguf"
+            _write_gguf(shard1, ("blk.0.attn_q.weight", "blk.40.nextn.eh_proj.weight"))
+            _write_gguf(shard2, ("per_layer_token_embd.weight",))
+            dist = root / "dist"
+            _plant_core(dist, "q4-lite")
+            self.assertEqual(generate.resolve_model(shard2), shard1.resolve())
+            self.assertEqual(generate.gguf_shards(shard1), [shard1.resolve(), shard2.resolve()])
+            self.assertEqual(generate.find_ple_shard(generate.gguf_shards(shard2)), shard2.resolve())
+            with self.assertRaises(FileNotFoundError):
+                generate.gguf_shards(folder / "missing-00001-of-00002.gguf")
+
+            def fake_extract(model_path, dest):
+                tok = Path(dest) / "tokenizer"
+                tok.mkdir(parents=True, exist_ok=True)
+                (tok / "vocab.json").write_text("{}", encoding="utf-8")
+                return tok
+
+            def fake_runtime(dist_path):
+                Path(dist_path).mkdir(parents=True, exist_ok=True)
+                (Path(dist_path) / "release").mkdir(exist_ok=True)
+                (Path(dist_path) / "config").mkdir(exist_ok=True)
+
+            def fake_prepare(model_path, dist_path, label, mtp_mode, ple=None):
+                self.assertEqual(Path(model_path), shard1.resolve())
+                self.assertEqual(Path(ple), shard2.resolve())
+                prep = Path(dist_path) / "models" / label / "prepare"
+                prep.mkdir(parents=True, exist_ok=True)
+                trunk = prep / "trunk40.gguf"
+                pack = prep / "pack"
+                profile_file = prep / "expert-profile-40x256.bin"
+                mtp = prep / "mtp-rt"
+                trunk.write_bytes(b"trunk")
+                pack.mkdir(exist_ok=True)
+                profile_file.write_bytes(b"profile")
+                mtp.mkdir(exist_ok=True)
+                return {"trunk": trunk, "ple": Path(ple), "pack": pack, "profile": profile_file, "mtp_rt": mtp}
+
+            profile = {
+                **catalog.start_defaults("q4-lite"),
+                "model": str(shard2),
+                "label": "splitq4",
+                "vision": "off",
+                "cuda_arch": "75",
+                "mtp": "auto",
+            }
+            with mock.patch.object(generate, "extract_tokenizer", side_effect=fake_extract), \
+                    mock.patch.object(generate, "ensure_runtime", side_effect=fake_runtime), \
+                    mock.patch.object(generate, "prepare_qwen4", side_effect=fake_prepare), \
+                    mock.patch.object(generate, "save_profile"):
+                generate.write_start_files(dist, profile)
+            cfg = json.loads((dist / "models" / "splitq4" / "config.json").read_text(encoding="utf-8"))
+            self.assertIn(str(shard2.resolve()), cfg["args"])
+            self.assertEqual(cfg["args"][cfg["args"].index("--ple-gguf") + 1], str(shard2.resolve()))
+            saved = json.loads((dist / "models" / "splitq4" / "profile.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["ple"], str(shard2.resolve()))
+            self.assertEqual(saved["shards"], [str(shard1.resolve()), str(shard2.resolve())])
+
+    def test_start_core_follows_the_output_directory_and_the_model_header(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            dist = root / "out"
+            _plant_core(dist, "q4-lite", cuda_arch="75")
+            _plant_core(dist, "vision")
+            model = root / "qwen4.gguf"
+            _write_gguf(
+                model,
+                ("blk.0.attn_q.weight",),
+                {
+                    "general.architecture": "qwen4exp",
+                    "qwen4exp.embedding_length": 2048,
+                    "qwen4exp.expert_count": 256,
+                    "qwen4exp.block_count": 41,
+                },
+            )
+            detected = check.detect_model_core(model)
+            self.assertEqual(detected["core"], "q4-lite")
+            choice = check.choose_start_core(dist, str(model), "flash-next")
+            self.assertEqual(choice["cores"], ["q4-lite"])
+            self.assertEqual(choice["core"], "q4-lite")
+            self.assertEqual(choice["cuda_arch"], "75")
+            empty = check.choose_start_core(dist, "", "flash-next")
+            self.assertEqual(empty["core"], "q4-lite")
+
+    def test_config_log_is_overwritten_on_each_call(self):
+        sys.path.insert(0, str(PROFILE))
+        import config_log
+
+        with tempfile.TemporaryDirectory() as raw:
+            path = Path(raw) / "config.log"
+            with mock.patch.object(config_log, "LOG_PATH", path), mock.patch.object(config_log, "_STARTED", False):
+                config_log.begin_log("first")
+                config_log.log("keep me")
+                self.assertIn("keep me", path.read_text(encoding="utf-8"))
+                config_log.begin_log("second")
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("second", text)
+                self.assertNotIn("keep me", text)
+                self.assertNotIn("first", text)
 
     def test_find_mmproj_and_chat_template_beside_the_model(self):
         with tempfile.TemporaryDirectory() as raw:
