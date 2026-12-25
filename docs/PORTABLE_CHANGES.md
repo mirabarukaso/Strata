@@ -4,6 +4,9 @@ This list is for the `portable` branch. Default behaviour stays the same while
 `STRATA_PORTABLE_ROOT` is unset.
 
 The spec is [PORTABLE.md](PORTABLE.md). The cover is [README.md](../README.md).
+The rebase skill is [`.cursor/skills/portable-build/SKILL.md`](../.cursor/skills/portable-build/SKILL.md).
+Checked on 2026-12-25. This tree is rebased onto official `main` 0.2.42 / engine 0.1.94
+(`64056e7d`). Engine sources match that official commit.
 
 The portable start path is a copyable output folder outside the repo. It does not call `setup.py`.
 
@@ -25,8 +28,8 @@ The portable start path is a copyable output folder outside the repo. It does no
 | `terminal/serve/server.py` | rocBLAS generic cache uses `<root>/cache` when the root is set | HTTP start uses serve; that cache otherwise uses the user cache folder | Unchanged when the root is unset |
 | `terminal/strata_cli/handover.py` | `components_dir()` copy honours the root | Same folder as `engine_component.components_dir()` | Unchanged when the root is unset |
 | `terminal/tools/strata_mcp.py` | `settings_path()` and `data_dir()` honour the root | MCP tools otherwise read AppData and sibling `Strata-data` | Unchanged when the root is unset |
-| `profile-configuration/` | Added | Tkinter catalog, compile/start generator, core-setting check, on-screen help, optional vision compile, saved default HTTP port, output directory outside the repo, and a uv venv in that folder | None |
-| `CONFIG.bat` | Added | Opens the profile app | None |
+| `profile-configuration/` | Added | Tkinter catalog, compile/start generator, core-setting check, on-screen help, optional vision compile, saved default HTTP port, output directory outside the repo, a uv venv in that folder, per-model folders under `<output>\models\<label>`, text-only start bats when mmproj is set, split-GGUF start that writes the PLE shard, and Start-page engine choice from the output directory and the model header | None |
+| `CONFIG.bat` | Added | Opens the profile app. Each run replaces `profile-configuration\config.log`. | None |
 | `CLEAN.bat` | Added | Deletes leftover repo build products. Does not reset git, delete models, or delete the saved output directory. | None |
 | `BUILD-<core>.bat` | Generated, gitignored | Compiles one core into the output directory and stages `<output>\engines\<core>` | None |
 | `PORTABLE-*.bat` | Removed | Replaced by CONFIG, CLEAN, and generated BUILD/start bats | None |
@@ -37,11 +40,15 @@ The portable start path is a copyable output folder outside the repo. It does no
 | `terminal/tests/terminal/test_portable_make_run.py` | Replaced with catalog, generator, and core-check tests | Old MAKE-RUN helper is gone | Tests only |
 | `terminal/tests/terminal/test_state_paths.py` | Portable `state_base` case; default tests ignore a leaked root | Keep the original default assertions | Tests only |
 | Official README tests | Read `README.official.md` instead of the portable cover | Cover no longer has the official install text | Tests only |
+| `.cursor/skills/portable-build/` | Added | Module-level对照 for portable edits and rebases | None. Official `main` still ignores `.cursor/` except this skill folder on `portable`. |
+| `.gitignore` | Ignore generated BUILD bats, output leftovers, and local Cursor files, and keep the portable skill trackable | Compile scripts and profile settings stay local | Official ignore rules stay |
 
 `docs/lang/README.*.md` are not changed. They remain the official translations and are linked
 from `README.official.md`.
 
 ## Rebase
 
+Follow [`.cursor/skills/portable-build/SKILL.md`](../.cursor/skills/portable-build/SKILL.md).
 If `main` updates the official cover, put that new text in `README.official.md` and keep the
 portable `README.md`. Re-apply the path patches listed in [PORTABLE.md](PORTABLE.md#rebase-onto-main).
+The current official baseline is 0.2.42 / engine 0.1.94 (`64056e7d`).

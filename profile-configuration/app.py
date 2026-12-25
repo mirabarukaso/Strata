@@ -12,8 +12,9 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from catalog import START_CHOICES, compile_defaults, engine, engine_ids, start_defaults, startable_ids  # noqa: E402
-from check import check_core, list_staged_cores, load_stamp  # noqa: E402
+from catalog import START_CHOICES, compile_defaults, engine, engine_ids, start_defaults  # noqa: E402
+from check import check_core, choose_start_core, load_stamp  # noqa: E402
+from config_log import begin_log, log, log_exception  # noqa: E402
 from generate import ensure_start_vision_bat, ready_dist, save_profile, write_build_bat, write_start_files  # noqa: E402
 from settings import (  # noqa: E402
     default_port,
@@ -23,6 +24,7 @@ from settings import (  # noqa: E402
     port_is_free,
     save_default_port,
     save_output_dir,
+    validate_output_dir,
 )
 
 
@@ -42,8 +44,10 @@ class ProfileApp(tk.Tk):
         self.compile_vars: dict[str, tk.StringVar] = {}
         self.start_vars: dict[str, tk.StringVar] = {}
         self._start_busy = False
+        self._refreshing_start = False
         saved_output = output_dir()
         self.output_dir_var = tk.StringVar(value=str(saved_output) if saved_output else "")
+        log(f"saved output directory: {saved_output or '(none)'}")
         self._build_compile()
         self._build_start()
 
@@ -55,7 +59,9 @@ class ProfileApp(tk.Tk):
         ttk.Label(frame, text="Output directory").grid(row=row, column=0, sticky="w", padx=8, pady=6)
         line = ttk.Frame(frame)
         line.grid(row=row, column=1, sticky="ew", padx=8, pady=6)
-        ttk.Entry(line, textvariable=self.output_dir_var).pack(side="left", fill="x", expand=True)
+        entry = ttk.Entry(line, textvariable=self.output_dir_var)
+        entry.pack(side="left", fill="x", expand=True)
+        entry.bind("<FocusOut>", lambda _e: self._refresh_start_cores())
         ttk.Button(line, text="Browse", command=self._browse_output).pack(side="left", padx=4)
         ttk.Button(line, text="Save", command=self._save_output_clicked).pack(side="left")
         ttk.Label(
@@ -68,14 +74,18 @@ class ProfileApp(tk.Tk):
         path = filedialog.askdirectory()
         if path:
             self.output_dir_var.set(path)
+            self._refresh_start_cores()
 
     def _save_output_dir(self) -> Path:
         path = save_output_dir(self.output_dir_var.get())
         self.output_dir_var.set(str(path))
+        log(f"output directory saved: {path}")
         if hasattr(self, "compile_status"):
             self.compile_status.set(f"Output directory saved as {path}.")
         if hasattr(self, "start_status"):
             self.start_status.set(f"Output directory saved as {path}.")
+        if hasattr(self, "start_core_box"):
+            self._refresh_start_cores()
         return path
 
     def _save_output_clicked(self) -> None:
@@ -154,8 +164,10 @@ class ProfileApp(tk.Tk):
             dist = self._current_dist()
             path = write_build_bat(core, values)
         except Exception as exc:  # noqa: BLE001
+            log_exception("compile bat failed", exc)
             messagebox.showerror("Compile profile", str(exc))
             return
+        log(f"wrote {path} for {core} into {dist}")
         extra = ""
         if str(values.get("with_vision") or "OFF").upper() == "ON":
             extra = " BUILD-vision.bat was also written. Running the model bat compiles the picture reader if it is missing."
@@ -163,26 +175,34 @@ class ProfileApp(tk.Tk):
             f"Wrote {path.name}. Run that bat to compile and stage {dist}\\engines\\{core}.{extra}"
         )
 
-    def _start_cores(self) -> list[str]:
-        try:
-            dist = ready_dist() if output_dir() else None
-        except Exception:
-            dist = None
-        staged = [core for core in list_staged_cores(dist) if core in startable_ids()] if dist else []
-        return staged or startable_ids()
+    def _scan_dist(self) -> Path | None:
+        raw = self.output_dir_var.get().strip()
+        if raw:
+            try:
+                return validate_output_dir(raw)
+            except ValueError:
+                return None
+        return output_dir()
+
+    def _kept_start_fields(self) -> dict[str, str]:
+        return {key: var.get() for key, var in self.start_vars.items()}
 
     def _build_start(self) -> None:
         frame = self.start_tab
         self._output_controls(frame, 0)
         ttk.Label(frame, text="Engine core").grid(row=2, column=0, sticky="w", padx=8, pady=6)
-        cores = self._start_cores()
-        self.start_core = tk.StringVar(value=cores[0] if cores else "q4-lite")
-        self.start_core_box = ttk.Combobox(frame, textvariable=self.start_core, values=cores, state="readonly")
+        self.start_core = tk.StringVar(value="q4-lite")
+        self.start_core_box = ttk.Combobox(frame, textvariable=self.start_core, values=(), state="readonly")
         self.start_core_box.grid(row=2, column=1, sticky="ew", padx=8, pady=6)
-        self.start_core_box.bind("<<ComboboxSelected>>", lambda _e: self._refresh_start_fields())
-        ttk.Label(frame, text="Default port").grid(row=3, column=0, sticky="w", padx=8, pady=6)
+        self.start_core_box.bind("<<ComboboxSelected>>", lambda _e: self._refresh_start_fields(keep=True))
+        ttk.Label(
+            frame,
+            text="The output directory lists the staged engines. A model path or folder can pick the matching core and fill CUDA arch from BUILD.json.",
+            wraplength=780,
+        ).grid(row=3, column=0, columnspan=2, sticky="w", padx=8)
+        ttk.Label(frame, text="Default port").grid(row=4, column=0, sticky="w", padx=8, pady=6)
         default_row = ttk.Frame(frame)
-        default_row.grid(row=3, column=1, sticky="ew", padx=8, pady=6)
+        default_row.grid(row=4, column=1, sticky="ew", padx=8, pady=6)
         self.default_port_var = tk.StringVar(value=str(default_port()))
         ttk.Entry(default_row, textvariable=self.default_port_var, width=10).pack(side="left")
         ttk.Button(default_row, text="Save default port", command=self._save_default_port).pack(side="left", padx=6)
@@ -190,46 +210,69 @@ class ProfileApp(tk.Tk):
         ttk.Label(
             frame,
             text="8080 is often already in use. Save another default port, or find a free one for this start.",
-            wraplength=720,
-        ).grid(row=4, column=0, columnspan=2, sticky="w", padx=8)
+            wraplength=780,
+        ).grid(row=5, column=0, columnspan=2, sticky="w", padx=8)
         self.start_fields = ttk.Frame(frame)
-        self.start_fields.grid(row=5, column=0, columnspan=2, sticky="nsew", padx=8)
+        self.start_fields.grid(row=6, column=0, columnspan=2, sticky="nsew", padx=8)
         buttons = ttk.Frame(frame)
-        buttons.grid(row=6, column=0, columnspan=2, pady=8)
+        buttons.grid(row=7, column=0, columnspan=2, pady=8)
         self.check_button = ttk.Button(buttons, text="Check core settings", command=self._check_start)
         self.check_button.pack(side="left", padx=6)
         self.generate_button = ttk.Button(buttons, text="Generate start bats", command=self._generate_start)
         self.generate_button.pack(side="left", padx=6)
-        self.start_status = tk.StringVar(value="Set the output directory. Start scripts are written under that folder's release directory.")
-        ttk.Label(frame, textvariable=self.start_status, wraplength=720).grid(
-            row=7, column=0, columnspan=2, sticky="w", padx=8
+        self.start_status = tk.StringVar(value="Set the output directory. Start scripts are written under that folder's models directory.")
+        ttk.Label(frame, textvariable=self.start_status, wraplength=780).grid(
+            row=8, column=0, columnspan=2, sticky="w", padx=8
         )
         frame.columnconfigure(1, weight=1)
-        self._refresh_start_fields()
+        self._refresh_start_cores()
 
     def _refresh_start_cores(self) -> None:
-        cores = self._start_cores()
-        self.start_core_box["values"] = cores
-        if self.start_core.get() not in cores and cores:
-            self.start_core.set(cores[0])
-        self._refresh_start_fields()
+        if not hasattr(self, "start_core_box") or self._refreshing_start:
+            return
+        self._refreshing_start = True
+        try:
+            self._refresh_start_cores_now()
+        finally:
+            self._refreshing_start = False
 
-    def _refresh_start_fields(self) -> None:
+    def _refresh_start_cores_now(self) -> None:
+        kept = self._kept_start_fields()
+        choice = choose_start_core(self._scan_dist(), kept.get("model", ""), self.start_core.get())
+        cores = choice["cores"]
+        self.start_core_box["values"] = cores
+        if choice["core"]:
+            self.start_core.set(choice["core"])
+        if choice.get("note"):
+            self.start_status.set(choice["note"])
+        self._refresh_start_fields(keep=True, kept=kept, cuda_arch=choice.get("cuda_arch") or "")
+
+    def _refresh_start_fields(self, keep: bool = False, kept: dict[str, str] | None = None, cuda_arch: str = "") -> None:
+        kept = kept if kept is not None else (self._kept_start_fields() if keep else {})
         for child in self.start_fields.winfo_children():
             child.destroy()
         self.start_vars = {}
-        core = self.start_core.get()
+        core = self.start_core.get() or "q4-lite"
         spec = engine(core)
         defaults = start_defaults(core)
         saved_port = default_port()
         defaults["port"] = str(saved_port)
         self.default_port_var.set(str(saved_port))
-        try:
-            stamp = load_stamp(ready_dist(), core)
-            if stamp.get("cuda_arch"):
-                defaults["cuda_arch"] = str(stamp["cuda_arch"])
-        except (FileNotFoundError, RuntimeError, ValueError):
-            pass
+        if cuda_arch:
+            defaults["cuda_arch"] = cuda_arch
+        else:
+            try:
+                dist = self._scan_dist()
+                stamp = load_stamp(dist, core) if dist is not None else {}
+                if stamp.get("cuda_arch"):
+                    defaults["cuda_arch"] = str(stamp["cuda_arch"])
+            except (FileNotFoundError, RuntimeError, ValueError):
+                pass
+        for key, value in kept.items():
+            if key in defaults and str(value).strip():
+                defaults[key] = value
+        if cuda_arch:
+            defaults["cuda_arch"] = cuda_arch
         if not port_is_free(saved_port):
             free = next_free_port(saved_port)
             defaults["port"] = str(free)
@@ -259,7 +302,8 @@ class ProfileApp(tk.Tk):
             "port": "HTTP port for this start. It begins at the saved default port.",
             "kv": "Key/value cache format. int8 is the usual default.",
             "effort": "Qwen4 thinking effort. low is the usual start.",
-            "mmproj": "Optional. Leave empty for text-only start. Set the path to enable pictures.",
+            "model": "A folder, a single GGUF, or any shard of a split GGUF. Start generation finds the other shards. For Qwen4 it writes the shard that holds the PLE table.",
+            "mmproj": "Optional. Leave empty for text-only start. Set the path to enable pictures. A set mmproj also writes START-TEXT bats that keep the same settings and skip mmproj.",
             "vision": "Used only when an mmproj path is set. off, or no mmproj, starts in text-only mode.",
             "mtp": "auto lets the engine decide. on asks for the draft layer. off leaves it out.",
         }
@@ -282,6 +326,8 @@ class ProfileApp(tk.Tk):
                         text="Browse",
                         command=lambda k=key: self._browse(k),
                     ).grid(row=row, column=2, padx=4)
+                    if key == "model":
+                        widget.bind("<FocusOut>", lambda _e: self._refresh_start_cores())
             row += 1
             if start_help.get(key):
                 ttk.Label(self.start_fields, text=start_help[key], wraplength=780, justify="left").grid(
@@ -298,6 +344,8 @@ class ProfileApp(tk.Tk):
             path = filedialog.askopenfilename()
         if path:
             self.start_vars[key].set(path)
+            if key == "model":
+                self._refresh_start_cores()
 
     def _save_default_port(self) -> None:
         try:
@@ -339,6 +387,7 @@ class ProfileApp(tk.Tk):
             dist = self._current_dist()
             note = self._vision_bat_note(profile)
         except Exception as exc:  # noqa: BLE001
+            log_exception("core check failed", exc)
             messagebox.showerror("Core check", str(exc))
             return
         problems = check_core(dist, profile)
@@ -346,9 +395,11 @@ class ProfileApp(tk.Tk):
             text = "\n".join(problems)
             if note:
                 text = text + "\n" + note
+            log("core check:\n" + text)
             self.start_status.set(text)
             messagebox.showwarning("Core check", text)
         else:
+            log(f"core check passed for {profile.get('core')} in {dist}")
             self.start_status.set("The compiled core matches this start profile.")
             messagebox.showinfo("Core check", "The compiled core matches this start profile.")
 
@@ -365,9 +416,15 @@ class ProfileApp(tk.Tk):
         try:
             dist = self._current_dist()
         except Exception as exc:  # noqa: BLE001
+            log_exception("start generate failed before worker", exc)
             messagebox.showerror("Start profile", str(exc))
             self.start_status.set(str(exc))
             return
+        log(
+            "start generate: "
+            f"core={profile.get('core')} model={profile.get('model')} "
+            f"label={profile.get('label')} mmproj={profile.get('mmproj')} dist={dist}"
+        )
         self._set_start_busy(True)
         self.start_status.set(
             "Copying the runtime into the output directory and generating start files. "
@@ -387,27 +444,37 @@ class ProfileApp(tk.Tk):
             text = str(exc)
             if note:
                 text = text + "\n" + note
+            log_exception("start generate failed", exc)
             self.after(0, lambda t=text: self._generate_start_failed(t))
             return
-        name = written["start"].name
-        folder = str(dist)
-        self.after(0, lambda n=name, d=folder: self._generate_start_done(n, d))
+        start = str(written["start"])
+        text_start = str(written["text_start"]) if written.get("text_start") else ""
+        log(f"start files ready: {start}" + (f" text={text_start}" if text_start else ""))
+        self.after(0, lambda s=start, t=text_start: self._generate_start_done(s, t))
 
     def _generate_start_failed(self, text: str) -> None:
         self._set_start_busy(False)
         self.start_status.set(text)
         messagebox.showerror("Start profile", text)
 
-    def _generate_start_done(self, name: str, dist: str) -> None:
+    def _generate_start_done(self, start: str, text_start: str = "") -> None:
         self._set_start_busy(False)
         port = default_port()
         self.default_port_var.set(str(port))
-        start = str(Path(dist) / "release" / name)
-        text = (
-            f"Start files are ready.\n\n"
-            f"Run:\n{start}\n\n"
-            f"HTTP port: {port}"
-        )
+        lines = [
+            "Start files are ready.",
+            "",
+            "Run:",
+            start,
+        ]
+        if text_start:
+            lines += [
+                "",
+                "Text-only, no mmproj:",
+                text_start,
+            ]
+        lines += ["", f"HTTP port: {port}"]
+        text = "\n".join(lines)
         self.start_status.set(text.replace("\n", " "))
         self.lift()
         self.bell()
@@ -415,7 +482,10 @@ class ProfileApp(tk.Tk):
 
 
 def main() -> None:
+    begin_log("CONFIG window")
+    log("profile window starting")
     ProfileApp().mainloop()
+    log("profile window closed")
 
 
 if __name__ == "__main__":

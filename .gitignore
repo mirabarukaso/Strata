@@ -75,6 +75,7 @@ build-vision-cuda12.bat
 /BUILD-*.bat
 /profile-configuration/out/
 /profile-configuration/settings.json
+/profile-configuration/config.log
 /profile-configuration/profiles/*.json
 !/profile-configuration/profiles/.gitkeep
 *.done
@@ -84,7 +85,11 @@ build-vision-cuda12.bat
 # IDEs
 .vscode/
 .idea/
-.cursor/
+.cursor/*
+!.cursor/skills/
+.cursor/skills/*
+!.cursor/skills/portable-build/
+
 
 /terminal/.ccache/
 /.ccache/

@@ -4,6 +4,9 @@ This page is the spec for the `portable` branch. The cover page is [README.md](.
 The file-level change list is [PORTABLE_CHANGES.md](PORTABLE_CHANGES.md). Official install docs
 stay on [INSTALL.md](INSTALL.md) and [SOURCE_INSTALL.md](SOURCE_INSTALL.md).
 
+Checked on 2026-12-25. The tree is rebased onto official `main` 0.2.42 / engine 0.1.94
+(`64056e7d`). Engine sources match that official commit. Model support follows official `main`.
+
 The branch keeps a source checkout, locally built engine cores, and a copyable output folder
 outside the repo. It does not ship the Tauri app or the NSIS installer, and it does not run `setup.py`.
 
@@ -26,15 +29,23 @@ outside the repo.
 ```
 <checkout>/BUILD-<core>.bat          generated compile script
 <output>/
+  ENV.bat                            shared environment for every start bat
   build-<core>/                      compile objects
   engines/<core>/                    staged exe, CUDA DLLs, BUILD.json
-  release/                           START-<label>.bat and ENV.bat
   serve/, tools/, strata_control/, data/
-  tokenizer/<label>/                 extracted from a local GGUF; chat_template.jinja when present
-  config/<label>.json                relative engine paths; absolute model and mmproj paths
   .venv/                             uv virtual environment for HTTP
-  prepare/<label>/                   Qwen4 GGUF trunk, pack, profile, optional MTP runtime
-  state/, cache/, tmp/
+  state/, cache/, tmp/, config/      shared runtime state
+  models/<label>/                    one folder per model
+    START.bat                        HTTP start; pictures on when mmproj was set
+    START-ENGINE.bat
+    START-OFFLINE.bat
+    START-TEXT.bat                   same settings, no mmproj; only when mmproj was set
+    START-TEXT-ENGINE.bat
+    START-TEXT-OFFLINE.bat
+    config.json                      relative engine paths; absolute model and mmproj paths
+    config-text.json                 same config without mmproj
+    tokenizer/                       extracted from a local GGUF; chat_template.jinja when present
+    prepare/                         Qwen4 GGUF trunk, pack, profile, optional MTP runtime
 ```
 
 Compile folders still hold objects. Staging copies only the runtime files. Model files stay
@@ -95,17 +106,19 @@ The CMake flags for the chosen core are added by the generator. You do not type 
 
 ## Start flow
 
-1. `CONFIG.bat` opens the profile app.
+1. `CONFIG.bat` opens the profile app. Each run replaces `profile-configuration\config.log`.
 2. Set an output directory outside the repo and save it. The Compile page and the Start page
    both show this field.
 3. The Compile page writes `BUILD-<core>.bat` in the repo root.
 4. Running that bat compiles into `<output>\build-<core>` and stages `<output>\engines\<core>`.
-5. The Start page checks the staged `BUILD.json`, copies the serve runtime into the output
-   directory, creates `<output>\.venv`, then writes `<output>\release\START-<label>.bat`
+5. The Start page reads the staged engines in the output directory and, when a model path is set,
+   the GGUF header. It fills the engine core and CUDA arch from that. The check still compares
+   `BUILD.json` only. Start then copies the serve runtime into the output
+   directory, creates `<output>\.venv`, then writes `<output>\models\<label>\START.bat`
    and the engine-only and offline copies. Start generation runs off the window thread, so the
    profile window stays usable while tokenizer extract and Qwen4 prepare run. When it finishes,
    a dialog names the start bat and the HTTP port.
-6. Run the start bat from `<output>\release`. That start does not need the checkout.
+6. Run the start bat from `<output>\models\<label>`. That start does not need the checkout.
 
 If an older compile staged engines in `<checkout>\dist`, start generation copies those engine
 folders into the output directory when they are missing there.
@@ -129,16 +142,27 @@ Default engine args for a non-Qwen4 file:
 `--serve` in the JSON `args`.
 
 For a Qwen4 GGUF, start generation runs the local split, pack, expert-profile, and optional MTP
-runtime tools. Those outputs stay under `<output>\prepare\<label>`. The original GGUF is the PLE
-file. Nothing is downloaded.
+runtime tools. Those outputs stay under `<output>\models\<label>\prepare`. A split GGUF may be given
+as the folder, shard 1, or any other shard. Start generation finds every `-0000N-of-0000M.gguf`
+sibling, uses shard 1 for split, pack, MTP, and the tokenizer, and writes `--ple-gguf` to the
+shard that holds `per_layer_token_embd.weight`. A missing sibling stops generation. A single-file
+GGUF stays the PLE file when that file holds the table. Nothing is downloaded.
+
+Shared files stay at the output root: engines, the uv environment, serve runtime, cache, and
+`ENV.bat`. Each model keeps its own folder under `<output>\models\<label>`, with that model's
+start bats, configs, tokenizer, and Qwen4 prepare cache.
 
 mmproj is optional for a model that can read pictures. Leave the mmproj path empty for a
-text-only start. Set the mmproj path to write the vision section. A chat template next to the
-model is copied into the tokenizer folder. A GGUF extract already writes that file when the
-model carries a template.
+text-only start. Set the mmproj path to write the vision section, and start generation also
+writes `START-TEXT.bat` plus its engine and offline copies. Those text bats keep the same
+context, port, and other start fields, and they do not load mmproj, so they use less VRAM.
+A chat template next to the model is copied into that model's tokenizer folder. A GGUF extract
+already writes that file when the model carries a template.
 
 A GGUF can yield a tokenizer with `terminal/tools/strata_tokenizer.py`. HTTP needs
-`tokenizer/vocab.json`. A non-GGUF file needs that tokenizer already present.
+`tokenizer/vocab.json`. A non-GGUF file needs that tokenizer already present. Start generation
+uses the official tokenizer rules. A GGUF whose `tokenizer.ggml.pre` name is not one of those
+rules stops generation.
 
 The first stage or start creates `<output>\.venv` with uv and installs `terminal/requirements.txt`
 into that environment. That is not `setup.py`. HTTP start uses `<output>\.venv\Scripts\python.exe`.
@@ -146,7 +170,8 @@ The copied folder needs the same Python version the venv was made with.
 
 ## Core check
 
-The Start page compares settings only:
+The Start page fills the engine from the output directory and the model header, then compares
+compile settings only:
 
 - `<output>\engines\<core>\BUILD.json` exists
 - geometry, program, CUDA arch, and vision reader match the start profile
@@ -234,7 +259,7 @@ There is no telemetry. See [SAFETY.md](SAFETY.md).
 
 This stage does **not** block the network by default. A first uv install can still reach PyPI.
 
-Optional offline HTTP start (`START-<label>-OFFLINE.bat`) sets:
+Optional offline HTTP start (`START-OFFLINE.bat` or `START-TEXT-OFFLINE.bat`) sets:
 
 - `STRATA_NO_ACQUIRE=1`
 - `STRATA_NO_AUTO_UPDATE=1`
@@ -256,7 +281,9 @@ Recorded during planning, then used for this branch.
 
 ## Rebase onto `main`
 
-Replay these branch patches after a rebase:
+This tree is rebased onto official `main` 0.2.42 / engine 0.1.94 (`64056e7d`).
+Replay later rebases with [`.cursor/skills/portable-build/SKILL.md`](../.cursor/skills/portable-build/SKILL.md)
+and the module list in [`.cursor/skills/portable-build/modules.md`](../.cursor/skills/portable-build/modules.md).
 
 1. Keep `README.official.md` as the official cover. If `main` changed `README.md`, copy that
    new text into `README.official.md`. Keep this branch's portable `README.md`.
@@ -277,3 +304,5 @@ Replay these branch patches after a rebase:
    `START-HERE.bat` or `UPDATE.bat` when those files are absent.
 6. Confirm that with `STRATA_PORTABLE_ROOT` unset, settings, data, components, state, profiles,
    and cache still use the `main` defaults.
+7. Run only the short portable tests named in the skill. Do not run the long
+   `python tools/check` completeness suite unless asked.

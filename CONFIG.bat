@@ -6,6 +6,7 @@ set "PYTHONUTF8=1"
 
 call :findpy
 if not defined PY (
+  > "%~dp0profile-configuration\config.log" echo CONFIG.bat: Python 3.10 or newer was not found.
   echo Python 3.10 or newer was not found.
   echo Install 64-bit Python yourself, then run CONFIG.bat again.
   exit /b 1

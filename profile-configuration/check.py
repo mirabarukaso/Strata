@@ -10,7 +10,33 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from catalog import can_use_mmproj, engine  # noqa: E402
+from catalog import can_use_mmproj, engine, startable_ids  # noqa: E402
+
+ARCH_CORES = {
+    "hy_v4_flash": "hy4",
+    "inkling2": "inkling",
+    "inkling2_loop": "inkling",
+    "inkling2_loop_text": "inkling",
+    "bailing_moe_v3": "ling32",
+    "bailing_moe_v3_vl": "ling32",
+    "bailing_moe_v3_vision": "ling32",
+    "ling_3_2_air": "ling32",
+    "muse-glimmer": "glimmer",
+    "muse_glimmer": "glimmer",
+    "nemochonk": "nemochonk",
+    "deepseek41": "dsv41",
+    "deepseek4": "dsv41",
+}
+QWEN4EXP_SHAPES = {
+    (2048, 256, 40): "q4-lite",
+    (2048, 256, 41): "q4-lite",
+    (2560, 512, 48): "flash-next",
+    (3072, 256, 48): "q4-mid",
+    (2560, 512, 64): "q4-deep",
+    (2560, 512, 65): "q4-deep",
+    (4096, 512, 60): "q4-big",
+    (4096, 512, 61): "q4-big",
+}
 
 
 def list_staged_cores(dist: Path) -> list[str]:
@@ -18,6 +44,104 @@ def list_staged_cores(dist: Path) -> list[str]:
     if not folder.is_dir():
         return []
     return sorted(path.name for path in folder.iterdir() if (path / "BUILD.json").is_file())
+
+
+def staged_start_cores(dist: Path | None) -> list[str]:
+    if dist is None:
+        return []
+    startable = set(startable_ids())
+    return [core for core in list_staged_cores(dist) if core in startable]
+
+
+def _meta_int(meta: dict, *keys):
+    for key in keys:
+        if key in meta and meta[key] is not None:
+            try:
+                return int(meta[key])
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def detect_model_core(model_path: str | Path) -> dict:
+    """Read a GGUF header and name the portable core that matches it. Weights are not loaded."""
+    raw = str(model_path or "").strip()
+    if not raw:
+        return {"core": None, "architecture": "", "note": ""}
+    try:
+        from generate import gguf_metadata, resolve_model
+
+        model = resolve_model(Path(raw))
+    except Exception as exc:  # noqa: BLE001
+        return {"core": None, "architecture": "", "note": str(exc)}
+    if model.suffix.lower() != ".gguf":
+        return {"core": None, "architecture": "", "note": ""}
+    try:
+        meta = gguf_metadata(model)
+    except Exception as exc:  # noqa: BLE001
+        return {"core": None, "architecture": "", "note": f"cannot read the model header: {exc}"}
+    arch = str(meta.get("general.architecture") or "")
+    if arch in ARCH_CORES:
+        core = ARCH_CORES[arch]
+        return {"core": core, "architecture": arch, "note": f"This model is {arch}. Use {core}."}
+    if arch == "qwen4exp":
+        hidden = _meta_int(meta, "qwen4exp.embedding_length")
+        experts = _meta_int(meta, "qwen4exp.expert_count")
+        blocks = _meta_int(meta, "qwen4exp.block_count")
+        core = QWEN4EXP_SHAPES.get((hidden, experts, blocks))
+        if core:
+            return {
+                "core": core,
+                "architecture": arch,
+                "note": f"This model is qwen4exp, hidden {hidden}, {experts} experts, {blocks} blocks. Use {core}.",
+            }
+        return {
+            "core": None,
+            "architecture": arch,
+            "note": f"This qwen4exp file has hidden {hidden}, {experts} experts, {blocks} blocks. Pick the matching core.",
+        }
+    if arch:
+        return {"core": None, "architecture": arch, "note": f"No portable core is mapped for architecture {arch}."}
+    return {"core": None, "architecture": "", "note": "The model header has no architecture."}
+
+
+def choose_start_core(dist: Path | None, model_path: str = "", current: str = "") -> dict:
+    """Pick the Start-page core from the output directory and, when given, the model header."""
+    staged = staged_start_cores(dist)
+    detected = detect_model_core(model_path)
+    cores = staged or startable_ids()
+    chosen = current if current in cores else ""
+    note = ""
+    want = detected.get("core")
+    if want and want in cores:
+        chosen = want
+        note = detected.get("note") or ""
+    elif want and staged and want not in staged:
+        chosen = chosen or staged[0]
+        note = f"This model needs {want}. That core is not staged in the output directory. Run BUILD-{want}.bat."
+    elif staged:
+        chosen = chosen or staged[0]
+        if len(staged) == 1:
+            note = f"The output directory has staged core {staged[0]}."
+        else:
+            note = "Staged cores in the output directory: " + ", ".join(staged) + "."
+    else:
+        chosen = chosen or (want if want in cores else "") or (cores[0] if cores else "q4-lite")
+        note = detected.get("note") or "No staged engine is in the output directory yet."
+    stamp = {}
+    if dist is not None and chosen:
+        try:
+            stamp = load_stamp(dist, chosen)
+        except (FileNotFoundError, RuntimeError, ValueError, OSError):
+            stamp = {}
+    return {
+        "cores": cores,
+        "core": chosen,
+        "cuda_arch": str(stamp.get("cuda_arch") or ""),
+        "note": note,
+        "detected": want,
+        "staged": staged,
+    }
 
 
 def load_stamp(dist: Path, core: str) -> dict:
