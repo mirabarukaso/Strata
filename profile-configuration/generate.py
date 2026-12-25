@@ -270,6 +270,9 @@ def _skip_copy(directory: str, names: list[str]) -> set[str]:
             skipped.add(name)
         elif name.startswith("test") and name.endswith((".py", ".js")):
             skipped.add(name)
+    # Portable start is the engine line protocol. Do not copy the official chat page.
+    if Path(directory).name == "serve" and "web" in names:
+        skipped.add("web")
     return skipped
 
 
@@ -279,6 +282,15 @@ def copy_runtime_tree(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst, ignore=_skip_copy)
 
 
+def drop_copied_web(dist: Path) -> None:
+    """Remove a previously copied official chat page from the output folder."""
+    web = Path(dist) / "serve" / "web"
+    if web.is_dir():
+        shutil.rmtree(web)
+    elif web.is_file():
+        web.unlink()
+
+
 def ensure_runtime(dist: Path) -> None:
     terminal = checkout_root() / "terminal"
     dist.mkdir(parents=True, exist_ok=True)
@@ -286,6 +298,7 @@ def ensure_runtime(dist: Path) -> None:
         target = dist / name
         if not target.exists():
             copy_runtime_tree(terminal / name, target)
+    drop_copied_web(dist)
     req = dist / "requirements.txt"
     if not req.is_file():
         shutil.copy2(terminal / "requirements.txt", req)
@@ -495,7 +508,7 @@ def extract_tokenizer(model: Path, dest: Path) -> Path:
     if model.suffix.lower() != ".gguf":
         if (tok / "vocab.json").is_file():
             return tok
-        raise FileNotFoundError(f"HTTP start needs tokenizer\\vocab.json for {model.name}")
+        raise FileNotFoundError(f"Start needs tokenizer\\vocab.json for {model.name}")
     tools = checkout_root() / "terminal" / "tools"
     if str(tools) not in sys.path:
         sys.path.insert(0, str(tools))
@@ -576,22 +589,20 @@ def engine_arg_line(args: list[str]) -> str:
     return " ".join(f'"{a}"' if (" " in a or "\t" in a) else a for a in args)
 
 
-def python_find_lines() -> list[str]:
+def engine_start_lines(exe_rel: str, engine_args: list[str]) -> list[str]:
     return [
-        'set "PY=%STRATA_DIST%\\.venv\\Scripts\\python.exe"',
-        'if not exist "%PY%" (',
-        "  echo the output .venv is missing. Stage a core or generate the start files again.",
+        "@echo off",
+        "setlocal",
+        'cd /d "%~dp0"',
+        'call "%~dp0..\\..\\ENV.bat"',
+        'cd /d "%STRATA_DIST%"',
+        f'if not exist "%STRATA_DIST%\\{exe_rel.replace("/", "\\")}" (',
+        f"  echo engine is missing: {exe_rel}",
         "  exit /b 1",
         ")",
+        f'"%STRATA_DIST%\\{exe_rel.replace("/", "\\")}" --serve {engine_arg_line(engine_args)} %*',
+        "exit /b %errorlevel%",
     ]
-
-
-def python_server_lines(config_rel: str, port: int) -> list[str]:
-    server = (
-        f'"%STRATA_DIST%\\serve\\server.py" --engine strata --config '
-        f'"%STRATA_DIST%\\{config_rel.replace("/", "\\")}" --port {port} %*'
-    )
-    return [f'"%PY%" {server}']
 
 
 def model_home(dist: Path, label: str) -> Path:
@@ -666,35 +677,9 @@ def write_model_bats(
     start = home / f"{stem}.bat"
     engine_bat = home / f"{stem}-ENGINE.bat"
     offline = home / f"{stem}-OFFLINE.bat"
-    write_bat(
-        start,
-        [
-            "@echo off",
-            "setlocal",
-            'cd /d "%~dp0"',
-            'call "%~dp0..\\..\\ENV.bat"',
-            'cd /d "%STRATA_DIST%"',
-            f'if not exist "%STRATA_DIST%\\{exe_rel.replace("/", "\\")}" (',
-            f"  echo engine is missing: {exe_rel}",
-            "  exit /b 1",
-            ")",
-            *python_find_lines(),
-            *python_server_lines(config_rel, port),
-            "exit /b %errorlevel%",
-        ],
-    )
-    write_bat(
-        engine_bat,
-        [
-            "@echo off",
-            "setlocal",
-            'cd /d "%~dp0"',
-            'call "%~dp0..\\..\\ENV.bat"',
-            'cd /d "%STRATA_DIST%"',
-            f'"%STRATA_DIST%\\{exe_rel.replace("/", "\\")}" --serve {engine_arg_line(engine_args)} %*',
-            "exit /b %errorlevel%",
-        ],
-    )
+    engine_lines = engine_start_lines(exe_rel, engine_args)
+    write_bat(start, engine_lines)
+    write_bat(engine_bat, engine_lines)
     write_bat(
         offline,
         [
@@ -790,6 +775,54 @@ def build_start_config(
     return cfg, engine_args
 
 
+def copy_portable_chat(dist: Path) -> None:
+    """Copy the portable Chat host and page into the output folder."""
+    dist = Path(dist)
+    web_src = HERE / "web"
+    web_dst = dist / "web"
+    if web_dst.exists():
+        shutil.rmtree(web_dst)
+    shutil.copytree(web_src, web_dst)
+    portable = dist / "portable"
+    portable.mkdir(parents=True, exist_ok=True)
+    for name in ("portable_host.py", "portable_store.py", "portable_tools.py"):
+        shutil.copy2(HERE / name, portable / name)
+    (dist / "chats").mkdir(parents=True, exist_ok=True)
+    (dist / "chats" / "attachments").mkdir(parents=True, exist_ok=True)
+    ui = dist / "ui.json"
+    if not ui.is_file():
+        ui.write_text("{}\n", encoding="utf-8")
+
+
+def workspace_start_lines() -> list[str]:
+    return [
+        "@echo off",
+        "setlocal",
+        'cd /d "%~dp0"',
+        'call "%~dp0ENV.bat"',
+        'if not exist "%STRATA_DIST%\\.venv\\Scripts\\python.exe" (',
+        "  echo the output .venv is missing. Stage a core or generate the start files again.",
+        "  exit /b 1",
+        ")",
+        'if not exist "%STRATA_DIST%\\portable\\portable_host.py" (',
+        "  echo portable Chat files are missing. Generate the start files again.",
+        "  exit /b 1",
+        ")",
+        '"%STRATA_DIST%\\.venv\\Scripts\\python.exe" "%STRATA_DIST%\\portable\\portable_host.py" %*',
+        "exit /b %errorlevel%",
+    ]
+
+
+def write_chat_defaults(home: Path) -> Path:
+    path = Path(home) / "chat-defaults.json"
+    if path.is_file():
+        return path
+    from portable_store import default_chat_settings
+
+    path.write_text(json.dumps(default_chat_settings(), indent=1), encoding="utf-8")
+    return path
+
+
 def write_start_files(dist: Path, profile: dict) -> dict:
     spec = engine(profile["core"])
     if not spec["start_fields"]:
@@ -828,6 +861,7 @@ def write_start_files(dist: Path, profile: dict) -> dict:
         raise RuntimeError("\n".join(problems))
 
     ensure_runtime(dist)
+    drop_copied_web(dist)
     home = adopt_legacy_model_files(dist, label)
     tokenizer = extract_tokenizer(model, home)
     if template:
@@ -857,6 +891,9 @@ def write_start_files(dist: Path, profile: dict) -> dict:
         dist / "release" / "ENV.bat",
         ["@echo off", 'call "%~dp0..\\ENV.bat"', "goto :eof"],
     )
+    copy_portable_chat(dist)
+    write_bat(dist / "START.bat", workspace_start_lines())
+    write_chat_defaults(home)
     exe_rel = f"engines/{profile['core']}/{spec['exe']}"
     written = write_model_bats(home, exe_rel, f"models/{label}/{config_name}", engine_args, port)
     text_written = None
@@ -899,6 +936,7 @@ def write_start_files(dist: Path, profile: dict) -> dict:
         "offline": written["offline"],
         "label": label,
         "home": home,
+        "workspace_start": dist / "START.bat",
     }
     if text_written is not None:
         result["text_config"] = home / "config-text.json"

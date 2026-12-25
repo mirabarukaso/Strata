@@ -30,19 +30,27 @@ outside the repo.
 <checkout>/BUILD-<core>.bat          generated compile script
 <output>/
   ENV.bat                            shared environment for every start bat
+  START.bat                          portable page
+  web/                               Models, Chat, API, Settings; copied from profile-configuration/web
+  portable/                          page host
+  chats/                             shared chat history
+  ui.json                            Chat font size, width, last model, port, access
+  tools.json                         tool calling, MCP servers, workspace
+  skills.json                        named skills added to the system prompt
   build-<core>/                      compile objects
   engines/<core>/                    staged exe, CUDA DLLs, BUILD.json
   serve/, tools/, strata_control/, data/
-  .venv/                             uv virtual environment for HTTP
+  .venv/                             uv virtual environment for tokenizer extract and Qwen4 prepare
   state/, cache/, tmp/, config/      shared runtime state
   models/<label>/                    one folder per model
-    START.bat                        HTTP start; pictures on when mmproj was set
+    START.bat                        engine --serve start; pictures on when mmproj was set
     START-ENGINE.bat
     START-OFFLINE.bat
     START-TEXT.bat                   same settings, no mmproj; only when mmproj was set
     START-TEXT-ENGINE.bat
     START-TEXT-OFFLINE.bat
     config.json                      relative engine paths; absolute model and mmproj paths
+    chat-defaults.json               that model's system prompt and sampling defaults
     config-text.json                 same config without mmproj
     tokenizer/                       extracted from a local GGUF; chat_template.jinja when present
     prepare/                         Qwen4 GGUF trunk, pack, profile, optional MTP runtime
@@ -113,22 +121,38 @@ The CMake flags for the chosen core are added by the generator. You do not type 
 4. Running that bat compiles into `<output>\build-<core>` and stages `<output>\engines\<core>`.
 5. The Start page reads the staged engines in the output directory and, when a model path is set,
    the GGUF header. It fills the engine core and CUDA arch from that. The check still compares
-   `BUILD.json` only. Start then copies the serve runtime into the output
-   directory, creates `<output>\.venv`, then writes `<output>\models\<label>\START.bat`
-   and the engine-only and offline copies. Start generation runs off the window thread, so the
+   `BUILD.json` only. Start then copies the runtime into the output
+   directory, creates `<output>\.venv`, then writes `<output>\START.bat` for Chat and
+   `<output>\models\<label>\START.bat` for that model's engine. The copied `serve` folder does not
+   include the official chat page. Start generation runs off the window thread, so the
    profile window stays usable while tokenizer extract and Qwen4 prepare run. When it finishes,
-   a dialog names the start bat and the HTTP port.
-6. Run the start bat from `<output>\models\<label>`. That start does not need the checkout.
+   a dialog names the Chat start bat.
+6. Run `<output>\START.bat`. The page opens on `127.0.0.1` and does not load a model. Models
+   lists generated models with Load and Stop. Chat shows the loaded model and cannot switch it.
+   Replies stream in, files can be dropped on Chat, pending attachments can be removed, and
+   sent pictures and files stay visible in history. Click a picture or file to preview it in
+   the Chat page. Edit a user message in its bubble. Thinking stays collapsed until opened.
+   Chat renders markdown tables and KaTeX formulas. Chat font size is on the Chat page.
+   Click the loaded model name to change Chat and Sampling values; leaving the panel saves them.
+   Temperature, Top P, and Top K default to 1, 0.95, and 20. Other Chat, Sampling, and Load
+   fields use the model default when left empty. Chat history stays in `<output>\chats`
+   and is shared across models. Chat shows a context ring and live tok/s. A model that has Chat decode
+   stats shows its average tok/s left of Loading or Loaded. Each model's Setting page changes
+   load options, mmproj, context, Chat, and Sampling. Settings uses Environment, Display, Tools,
+   Skills, and About. About shows page version 1.0.0 and links to the GitHub repo and the
+   portable docs. Environment can change the default port and LAN access; those take effect on the
+   next `START.bat`. The API page shows `http://127.0.0.1:<port>/inference/v1`. Load and
+   serve output stays in the `START.bat` window. A model's `START.bat` still loads the engine
+   `--serve` line protocol.
+
+The page sources live in `profile-configuration/web`. Start generation copies that folder to
+`<output>\web`. Official `terminal/serve/web` stays the `main` chat page and is not edited on
+this branch, so a later rebase does not have to merge the two pages.
 
 If an older compile staged engines in `<checkout>\dist`, start generation copies those engine
 folders into the output directory when they are missing there.
 
 The profile app does not download a model. If the path is missing, start generation stops.
-
-The HTTP default port is saved in `profile-configuration\settings.json`. The first value is
-`8080`. Change it on the Start page when that port is already in use. If the saved default is
-busy, the Port field for this start moves to the next free port. **Find free port** does the
-same from the current Port value.
 
 Context `32k` is 32768 tokens. Context `128k` is 131072 tokens (1K = 1024).
 
@@ -138,8 +162,8 @@ Default engine args for a non-Qwen4 file:
 --native <model-path> --max-context <tokens> --prefill auto
 ```
 
-`--serve` is added by the engine-only script, and by `serve/server.py` for HTTP. Do not put
-`--serve` in the JSON `args`.
+`--serve` is added by a model's start bats. Do not put `--serve` in the JSON `args`. The Chat
+host starts `serve/server.py` with that model's `config.json` when the page selects the model.
 
 For a Qwen4 GGUF, start generation runs the local split, pack, expert-profile, and optional MTP
 runtime tools. Those outputs stay under `<output>\models\<label>\prepare`. A split GGUF may be given
@@ -148,24 +172,27 @@ sibling, uses shard 1 for split, pack, MTP, and the tokenizer, and writes `--ple
 shard that holds `per_layer_token_embd.weight`. A missing sibling stops generation. A single-file
 GGUF stays the PLE file when that file holds the table. Nothing is downloaded.
 
-Shared files stay at the output root: engines, the uv environment, serve runtime, cache, and
-`ENV.bat`. Each model keeps its own folder under `<output>\models\<label>`, with that model's
-start bats, configs, tokenizer, and Qwen4 prepare cache.
+Shared files stay at the output root: engines, the uv environment, runtime copies, cache, and
+`ENV.bat`. The copied `serve` folder keeps the Python server files and leaves out `serve/web`.
+Chat files live in `<output>\web` and `<output>\portable`. The repo keeps the page sources in
+`profile-configuration/web`. Shared history lives in `<output>\chats`.
+Each model keeps its own folder under `<output>\models\<label>`, with that model's
+start bats, configs, `chat-defaults.json`, tokenizer, and Qwen4 prepare cache.
 
 mmproj is optional for a model that can read pictures. Leave the mmproj path empty for a
 text-only start. Set the mmproj path to write the vision section, and start generation also
 writes `START-TEXT.bat` plus its engine and offline copies. Those text bats keep the same
-context, port, and other start fields, and they do not load mmproj, so they use less VRAM.
+context and other start fields, and they do not load mmproj, so they use less VRAM.
 A chat template next to the model is copied into that model's tokenizer folder. A GGUF extract
 already writes that file when the model carries a template.
 
-A GGUF can yield a tokenizer with `terminal/tools/strata_tokenizer.py`. HTTP needs
+A GGUF can yield a tokenizer with `terminal/tools/strata_tokenizer.py`. Chat needs
 `tokenizer/vocab.json`. A non-GGUF file needs that tokenizer already present. Start generation
 uses the official tokenizer rules. A GGUF whose `tokenizer.ggml.pre` name is not one of those
 rules stops generation.
 
 The first stage or start creates `<output>\.venv` with uv and installs `terminal/requirements.txt`
-into that environment. That is not `setup.py`. HTTP start uses `<output>\.venv\Scripts\python.exe`.
+into that environment. That is not `setup.py`. Tokenizer extract uses `<output>\.venv\Scripts\python.exe`.
 The copied folder needs the same Python version the venv was made with.
 
 ## Core check
@@ -259,7 +286,7 @@ There is no telemetry. See [SAFETY.md](SAFETY.md).
 
 This stage does **not** block the network by default. A first uv install can still reach PyPI.
 
-Optional offline HTTP start (`START-OFFLINE.bat` or `START-TEXT-OFFLINE.bat`) sets:
+Optional offline start (`START-OFFLINE.bat` or `START-TEXT-OFFLINE.bat`) sets:
 
 - `STRATA_NO_ACQUIRE=1`
 - `STRATA_NO_AUTO_UPDATE=1`
@@ -298,8 +325,10 @@ and the module list in [`.cursor/skills/portable-build/modules.md`](../.cursor/s
    - `terminal/strata_cli/connections.py` (`connection_dir`)
    - `terminal/serve/server.py` (rocBLAS cache)
    - matching copies: `terminal/strata_cli/handover.py`, `terminal/tools/strata_mcp.py`
-4. Re-add `CLEAN.bat`, `CONFIG.bat`, and `profile-configuration/`. Keep generated `BUILD-*.bat`
-   out of git. Do not restore `PORTABLE-*.bat`, `START-HERE.bat`, or `UPDATE.bat` on this branch.
+4. Re-add `CLEAN.bat`, `CONFIG.bat`, and `profile-configuration/`, including
+   `profile-configuration/web`. Keep generated `BUILD-*.bat` out of git. Do not restore
+   `PORTABLE-*.bat`, `START-HERE.bat`, or `UPDATE.bat` on this branch. Do not edit official
+   `terminal/serve/web`.
 5. Point tests that read the official cover at `README.official.md`. Skip tests that need
    `START-HERE.bat` or `UPDATE.bat` when those files are absent.
 6. Confirm that with `STRATA_PORTABLE_ROOT` unset, settings, data, components, state, profiles,

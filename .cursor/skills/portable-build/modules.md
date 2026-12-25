@@ -82,7 +82,7 @@ Portable change: when the portable root is set, that cache is `<root>/cache/rocb
 
 Allowed files: `terminal/serve/server.py` around the rocBLAS cache helper.
 
-Must stay: HTTP start still uses `serve/server.py`. Portable does not rewrite official serve defaults, seeds, or engine launch policy.
+Must stay: official HTTP start still uses `serve/server.py` when the portable start path is not used. Portable does not rewrite official serve defaults, seeds, or engine launch policy.
 
 Rebase check: if official moved or rewrote the cache helper, stop for human judgment. Otherwise replay the portable cache branch.
 
@@ -114,7 +114,7 @@ Rebase check: copy the new official `README.md` to `README.official.md`. Keep po
 
 Official default: none. Official install does not use this window.
 
-Portable change: `CONFIG.bat` starts `profile-configuration/app.py`. `catalog.py` lists CUDA cores and compile fields. `settings.py` stores the output directory and default HTTP port. `check.py` compares a start profile with `BUILD.json` and picks the Start core from the output directory and the model header. `generate.py` writes BUILD bats, stages engines, copies the runtime, and writes start bats. `app.py` is the Tk window.
+Portable change: `CONFIG.bat` starts `profile-configuration/app.py`. `catalog.py` lists CUDA cores and compile fields. `settings.py` stores the output directory. `check.py` compares a start profile with `BUILD.json` and picks the Start core from the output directory and the model header. `generate.py` writes BUILD bats, stages engines, copies the runtime without the official chat page, writes engine start bats, and copies the portable host and page. `portable_host.py` serves that page, loads one model at a time, exposes `/inference/v1`, and keeps Chat data, tool settings, and skills in the output folder. `portable_tools.py` runs the built-in Chat tools. Page sources live in `profile-configuration/web`. Load output stays in the `START.bat` window. `app.py` is the Tk window.
 
 Allowed files: `CONFIG.bat`, `profile-configuration/`.
 
@@ -126,19 +126,19 @@ Rebase check: CONFIG still finds 64-bit Python 3.10+. Catalog cores still match 
 
 Official default: engines and models live in the official install and data folders.
 
-Portable change: BUILD bats compile into `<output>/build-<core>` and stage `<output>/engines/<core>`. Start copies `serve`, `tools`, `strata_control`, and `data` into the output folder, creates `<output>/.venv` with uv, writes shared `<output>/ENV.bat`, and writes each model's bats and private files under `<output>/models/<label>`. An mmproj start also writes text-only bats that skip mmproj. `CLEAN.bat` removes leftover repo `build-*` and `dist` only. It does not delete the saved output directory.
+Portable change: BUILD bats compile into `<output>/build-<core>` and stage `<output>/engines/<core>`. Start copies `serve`, `tools`, `strata_control`, and `data` into the output folder, leaves `serve/web` out, creates `<output>/.venv` with uv, writes shared `<output>/ENV.bat`, copies portable Chat into `<output>/web` and `<output>/portable`, writes `<output>/START.bat` for Chat, and writes each model's bats and private files under `<output>/models/<label>`. A model's `START.bat` launches the engine `--serve` line protocol. An mmproj start also writes text-only bats that skip mmproj. `CLEAN.bat` removes leftover repo `build-*` and `dist` only. It does not delete the saved output directory.
 
 Allowed files: `CLEAN.bat`, `.gitignore`, `profile-configuration/generate.py`.
 
-Must stay: models are not copied into the output folder. Start JSON `args` do not include `--serve`. Empty mmproj forces text-only. Missing vision with mmproj writes `BUILD-vision.bat`. An mmproj start writes both the vision bats and the text-only bats. A split Qwen4 GGUF writes `--ple-gguf` to the shard that holds the PLE table.
+Must stay: models are not copied into the output folder. Start JSON `args` do not include `--serve`. Empty mmproj forces text-only. Missing vision with mmproj writes `BUILD-vision.bat`. An mmproj start writes both the vision bats and the text-only bats. A split Qwen4 GGUF writes `--ple-gguf` to the shard that holds the PLE table. Official `terminal/serve/web` stays the official page and is not edited. Portable page sources stay in `profile-configuration/web`. The output folder does not keep a copied `serve/web`. A model's `START.bat` starts the engine line protocol. The output `START.bat` starts portable Chat.
 
-Rebase check: generated start bats still set `STRATA_PORTABLE_ROOT` to the output folder. HTTP still uses `<output>\.venv\Scripts\python.exe`. Per-model files stay under `models/<label>`.
+Rebase check: generated start bats still set `STRATA_PORTABLE_ROOT` to the output folder. Tokenizer extract still uses `<output>\.venv\Scripts\python.exe`. Per-model files stay under `models/<label>`. A model's `START.bat` does not call `serve/server.py`. Official `terminal/serve/web` is not edited.
 
 ## Tests
 
 Official default: tests read `README.md` as the official cover and may require `START-HERE.bat` or `UPDATE.bat`.
 
-Portable change: official-cover tests read `README.official.md`. Missing-bat tests skip. Portable path and generator tests live in `test_portable_paths.py` and `test_portable_make_run.py`. `test_state_paths.py` covers portable `state_base()`.
+Portable change: official-cover tests read `README.official.md`. Missing-bat tests skip. Portable path and generator tests live in `test_portable_paths.py` and `test_portable_make_run.py`. `test_portable_chat.py` covers Chat storage, defaults, Models/API page, and `/inference/v1`. `test_state_paths.py` covers portable `state_base()`.
 
 Allowed files: those test files, plus `test_cyrillic_paths.py`, `test_packaging_pins.py`, `test_update_bat_stub.py`, and other tests that only change because the cover or bats moved.
 

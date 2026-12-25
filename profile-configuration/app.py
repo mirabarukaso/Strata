@@ -16,16 +16,7 @@ from catalog import START_CHOICES, compile_defaults, engine, engine_ids, start_d
 from check import check_core, choose_start_core, load_stamp  # noqa: E402
 from config_log import begin_log, log, log_exception  # noqa: E402
 from generate import ensure_start_vision_bat, ready_dist, save_profile, write_build_bat, write_start_files  # noqa: E402
-from settings import (  # noqa: E402
-    default_port,
-    next_free_port,
-    output_dir,
-    parse_port,
-    port_is_free,
-    save_default_port,
-    save_output_dir,
-    validate_output_dir,
-)
+from settings import output_dir, save_output_dir, validate_output_dir  # noqa: E402
 
 
 class ProfileApp(tk.Tk):
@@ -200,29 +191,22 @@ class ProfileApp(tk.Tk):
             text="The output directory lists the staged engines. A model path or folder can pick the matching core and fill CUDA arch from BUILD.json.",
             wraplength=780,
         ).grid(row=3, column=0, columnspan=2, sticky="w", padx=8)
-        ttk.Label(frame, text="Default port").grid(row=4, column=0, sticky="w", padx=8, pady=6)
-        default_row = ttk.Frame(frame)
-        default_row.grid(row=4, column=1, sticky="ew", padx=8, pady=6)
-        self.default_port_var = tk.StringVar(value=str(default_port()))
-        ttk.Entry(default_row, textvariable=self.default_port_var, width=10).pack(side="left")
-        ttk.Button(default_row, text="Save default port", command=self._save_default_port).pack(side="left", padx=6)
-        ttk.Button(default_row, text="Find free port", command=self._find_free_port).pack(side="left")
         ttk.Label(
             frame,
-            text="8080 is often already in use. Save another default port, or find a free one for this start.",
+            text="Generate start bats writes the output Chat START.bat and each model's engine start bats.",
             wraplength=780,
-        ).grid(row=5, column=0, columnspan=2, sticky="w", padx=8)
+        ).grid(row=4, column=0, columnspan=2, sticky="w", padx=8)
         self.start_fields = ttk.Frame(frame)
-        self.start_fields.grid(row=6, column=0, columnspan=2, sticky="nsew", padx=8)
+        self.start_fields.grid(row=5, column=0, columnspan=2, sticky="nsew", padx=8)
         buttons = ttk.Frame(frame)
-        buttons.grid(row=7, column=0, columnspan=2, pady=8)
+        buttons.grid(row=6, column=0, columnspan=2, pady=8)
         self.check_button = ttk.Button(buttons, text="Check core settings", command=self._check_start)
         self.check_button.pack(side="left", padx=6)
         self.generate_button = ttk.Button(buttons, text="Generate start bats", command=self._generate_start)
         self.generate_button.pack(side="left", padx=6)
         self.start_status = tk.StringVar(value="Set the output directory. Start scripts are written under that folder's models directory.")
         ttk.Label(frame, textvariable=self.start_status, wraplength=780).grid(
-            row=8, column=0, columnspan=2, sticky="w", padx=8
+            row=7, column=0, columnspan=2, sticky="w", padx=8
         )
         frame.columnconfigure(1, weight=1)
         self._refresh_start_cores()
@@ -255,9 +239,6 @@ class ProfileApp(tk.Tk):
         core = self.start_core.get() or "q4-lite"
         spec = engine(core)
         defaults = start_defaults(core)
-        saved_port = default_port()
-        defaults["port"] = str(saved_port)
-        self.default_port_var.set(str(saved_port))
         if cuda_arch:
             defaults["cuda_arch"] = cuda_arch
         else:
@@ -273,12 +254,6 @@ class ProfileApp(tk.Tk):
                 defaults[key] = value
         if cuda_arch:
             defaults["cuda_arch"] = cuda_arch
-        if not port_is_free(saved_port):
-            free = next_free_port(saved_port)
-            defaults["port"] = str(free)
-            self.start_status.set(
-                f"Default port {saved_port} is in use. This start is set to free port {free}."
-            )
         summary = spec.get("summary") or spec["title"]
         ttk.Label(self.start_fields, text=summary, wraplength=780, justify="left").grid(
             row=0, column=0, columnspan=3, sticky="w", pady=4
@@ -287,7 +262,6 @@ class ProfileApp(tk.Tk):
             "model": "Model path",
             "label": "Custom label",
             "context": "Context",
-            "port": "Port",
             "kv": "KV format",
             "effort": "Effort",
             "mmproj": "mmproj path (optional)",
@@ -299,7 +273,6 @@ class ProfileApp(tk.Tk):
         start_help = {
             "cuda_arch": "Must match the CUDA architecture this core was compiled for.",
             "context": "32k is 32768 tokens. 128k is 131072 tokens. 1K is 1024.",
-            "port": "HTTP port for this start. It begins at the saved default port.",
             "kv": "Key/value cache format. int8 is the usual default.",
             "effort": "Qwen4 thinking effort. low is the usual start.",
             "model": "A folder, a single GGUF, or any shard of a split GGUF. Start generation finds the other shards. For Qwen4 it writes the shard that holds the PLE table.",
@@ -309,7 +282,7 @@ class ProfileApp(tk.Tk):
         }
         row = 1
         for key in ("cuda_arch",) + tuple(spec["start_fields"]):
-            if key not in labels:
+            if key == "port" or key not in labels:
                 continue
             ttk.Label(self.start_fields, text=labels[key]).grid(row=row, column=0, sticky="w", pady=3)
             var = tk.StringVar(value=str(defaults.get(key, "")))
@@ -346,28 +319,6 @@ class ProfileApp(tk.Tk):
             self.start_vars[key].set(path)
             if key == "model":
                 self._refresh_start_cores()
-
-    def _save_default_port(self) -> None:
-        try:
-            port = save_default_port(self.default_port_var.get())
-        except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("Default port", str(exc))
-            return
-        self.default_port_var.set(str(port))
-        if "port" in self.start_vars:
-            self.start_vars["port"].set(str(port))
-        self.start_status.set(f"Default port saved as {port}.")
-
-    def _find_free_port(self) -> None:
-        try:
-            start = parse_port(self.start_vars.get("port").get() if "port" in self.start_vars else self.default_port_var.get())
-            port = next_free_port(start)
-        except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("Default port", str(exc))
-            return
-        if "port" in self.start_vars:
-            self.start_vars["port"].set(str(port))
-        self.start_status.set(f"Free port {port} is set for this start.")
 
     def _start_profile(self) -> dict:
         profile = start_defaults(self.start_core.get())
@@ -439,7 +390,6 @@ class ProfileApp(tk.Tk):
             note = self._vision_bat_note(profile)
             written = write_start_files(dist, profile)
             save_profile("start", written["label"], profile)
-            save_default_port(profile.get("port") or default_port())
         except Exception as exc:  # noqa: BLE001
             text = str(exc)
             if note:
@@ -447,33 +397,37 @@ class ProfileApp(tk.Tk):
             log_exception("start generate failed", exc)
             self.after(0, lambda t=text: self._generate_start_failed(t))
             return
-        start = str(written["start"])
+        start = str(written.get("workspace_start") or written["start"])
+        engine = str(written["start"])
         text_start = str(written["text_start"]) if written.get("text_start") else ""
-        log(f"start files ready: {start}" + (f" text={text_start}" if text_start else ""))
-        self.after(0, lambda s=start, t=text_start: self._generate_start_done(s, t))
+        log(f"start files ready: {start} engine={engine}" + (f" text={text_start}" if text_start else ""))
+        self.after(0, lambda s=start, e=engine, t=text_start: self._generate_start_done(s, e, t))
 
     def _generate_start_failed(self, text: str) -> None:
         self._set_start_busy(False)
         self.start_status.set(text)
         messagebox.showerror("Start profile", text)
 
-    def _generate_start_done(self, start: str, text_start: str = "") -> None:
+    def _generate_start_done(self, start: str, engine: str = "", text_start: str = "") -> None:
         self._set_start_busy(False)
-        port = default_port()
-        self.default_port_var.set(str(port))
         lines = [
             "Start files are ready.",
             "",
-            "Run:",
+            "Run the Chat start bat:",
             start,
         ]
+        if engine:
+            lines += [
+                "",
+                "Engine only:",
+                engine,
+            ]
         if text_start:
             lines += [
                 "",
                 "Text-only, no mmproj:",
                 text_start,
             ]
-        lines += ["", f"HTTP port: {port}"]
         text = "\n".join(lines)
         self.start_status.set(text.replace("\n", " "))
         self.lift()

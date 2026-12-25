@@ -21,8 +21,11 @@ Read [modules.md](modules.md) before editing a listed file or resolving a rebase
 - Portable start does not call `setup.py`, does not download a model, and does not restore `START-HERE.bat`, `UPDATE.bat`, or `PORTABLE-*.bat`.
 - Models stay outside the output folder. mmproj is optional. Empty mmproj starts text-only.
 - A core that can use mmproj may compile vision with **Also compile vision**. If vision is missing at start, write `BUILD-vision.bat` and ask the user to run it.
-- HTTP default port is saved and can move off a busy `8080`.
-- Start generation runs off the Tk thread and ends with a dialog that names the start bat.
+- The output `START.bat` opens the portable page and does not load a model. Models has Load and Stop. A measured model shows its average decode tok/s left of Loading or Loaded. Chat shows the loaded model and cannot switch it. Click the model name to edit Chat and Sampling values; leaving the panel saves them. Temperature, Top P, and Top K default to 1, 0.95, and 20. Other Setting fields use the model default when empty. Chat streams replies, accepts dropped files, can remove a pending attachment, shows sent pictures and files in history, and previews a clicked picture or file in the Chat page. Chat renders markdown tables and KaTeX formulas. Editing a user message happens in the bubble. Thinking stays collapsed until opened. Chat font size is on the Chat page. Chat and `/inference/v1` use the loaded model. Chat shows a context ring and live tok/s while a reply runs. Each model's Setting page holds load options, mmproj, context, Chat, and Sampling. Settings lists Environment, Display, Tools, Skills, and About. About shows page version 1.0.0 and links to the GitHub repo and the portable docs. The page sources live in `profile-configuration/web` and are copied to `<output>/web`. Official `terminal/serve/web` is not edited. Each model's `START.bat` still launches the engine `--serve` line protocol.
+- Chat history, UI prefs, and each model's `chat-defaults.json` stay in the output folder. The page does not use `localStorage` or IndexedDB.
+- Loading or switching a model prints serve and engine output in the `START.bat` CMD window. The page does not show a CLI pane by default.
+- The copied output `serve` folder leaves out `serve/web`. An older copy of that page is removed when start files are generated.
+- Start generation runs off the Tk thread and ends with a dialog that names the output Chat `START.bat`.
 - Shared engines, runtime, venv, and `ENV.bat` stay at the output root. Each model keeps `<output>/models/<label>` with its own start bats, configs, tokenizer, and Qwen4 prepare cache.
 - When a start sets mmproj, generation also writes `START-TEXT.bat` with the same settings and no mmproj load.
 - A split GGUF is resolved to every sibling shard. Qwen4 start writes `--ple-gguf` to the shard that holds `per_layer_token_embd.weight`.
@@ -76,7 +79,7 @@ Keep official feature code. Portable may add the path layer and the portable ent
 Run from `terminal/`:
 
 ```
-python -m pytest tests/terminal/test_portable_paths.py tests/terminal/test_portable_make_run.py tests/terminal/test_state_paths.py
+python -m pytest tests/terminal/test_portable_paths.py tests/terminal/test_portable_make_run.py tests/terminal/test_portable_chat.py tests/terminal/test_state_paths.py
 ```
 
 Also run the README / `START-HERE.bat` / `UPDATE.bat` tests that portable already skips or redirects.
@@ -94,6 +97,12 @@ Confirm:
 - two labels can sit in one output directory, each under its own `models/<label>` folder
 - a split Qwen4 GGUF writes `--ple-gguf` to the shard that holds the PLE table
 - Start core selection follows the staged engines in the output directory and the model header
+- the output `START.bat` opens the portable page through `portable_host.py`
+- each model's `START.bat` launches the engine `--serve` line protocol and does not call `serve/server.py`
+- the output folder does not keep a copied official `serve/web`
+- Chat history is shared in `<output>/chats`, and each model keeps `chat-defaults.json`
+- Models Load/Stop loads one model, a measured model shows average decode tok/s, Chat does not switch models, Chat shows a context ring with live tok/s, and `/inference/v1` is the OpenAI-compatible API
+- load output stays in the `START.bat` window and is not redirected to a page CLI pane
 
 ## Additional resources
 

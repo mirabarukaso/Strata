@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Strata Portable</title>
+  <link rel="stylesheet" href="/web/vendor/katex/dist/katex.min.css">
+  <link rel="stylesheet" href="/web/app.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="nav">
+      <div class="brand">
+        <span>Strata Portable</span>
+      </div>
+      <nav class="nav-tabs">
+        <button type="button" class="nav-tab" data-page="models">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3zm0 2.2 5.5 3.1L12 11.4 6.5 8.3 12 5.2zM6 9.7l5 2.8v6.1l-5-2.8V9.7zm7 8.9v-6.1l5-2.8v6.1l-5 2.8z"/></svg>
+          <span>Models</span>
+          <span id="model-count" class="count">0</span>
+        </button>
+        <button type="button" class="nav-tab" data-page="api">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7h2v4H8V7zm6 0h2v4h-2V7zM7 13h10v2H7v-2zm-2 4h14v2H5v-2zM4 4h16v16H4V4zm2 2v12h12V6H6z"/></svg>
+          <span>API</span>
+        </button>
+        <button type="button" class="nav-tab" data-page="chat">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9l-4 3v-3H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg>
+          <span>Chat</span>
+        </button>
+      </nav>
+      <div class="nav-chats">
+        <div class="nav-chats-head">
+          <span>Recent</span>
+          <button type="button" id="new-chat" class="icon-btn" title="New chat" aria-label="New chat">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+        <div id="chat-list" class="chat-list"></div>
+      </div>
+      <div class="nav-foot">
+        <button type="button" class="nav-tab" data-page="settings">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9.2A2.8 2.8 0 1 0 12 14.8 2.8 2.8 0 0 0 12 9.2zM10.2 3h3.6l.5 2.1 1.8.8 1.9-1 2.5 2.5-1 1.9.8 1.8L22 11.6v3.6l-2.1.5-.8 1.8 1 1.9-2.5 2.5-1.9-1-1.8.8L13.8 21h-3.6l-.5-2.1-1.8-.8-1.9 1-2.5-2.5 1-1.9-.8-1.8L2 13.2V9.6l2.1-.5.8-1.8-1-1.9L6.4 2.9l1.9 1 1.8-.8L10.2 3z"/></svg>
+          <span>Settings</span>
+        </button>
+      </div>
+    </aside>
+    <div class="stage">
+      <section id="page-models" class="page" hidden>
+        <div class="page-head">
+          <h1>Models</h1>
+          <input id="model-find" type="search" placeholder="Find in your models">
+        </div>
+        <p id="model-summary" class="quiet"></p>
+        <div id="model-list" class="model-list"></div>
+      </section>
+      <section id="page-model-settings" class="page settings-page" hidden>
+        <div class="settings-head">
+          <button type="button" id="model-settings-back" class="btn">Models</button>
+          <h1 id="model-settings-title">Setting</h1>
+          <p class="lead">Load options and how this model chats. Load changes apply the next time the model starts. A loaded model reloads after you save them.</p>
+        </div>
+        <div class="settings-layout">
+          <div class="settings-side">
+            <input id="model-settings-search" type="search" placeholder="Search settings">
+            <nav id="model-settings-nav" class="settings-nav">
+              <button type="button" data-section="load" aria-current="page">Load</button>
+              <button type="button" data-section="chat">Chat</button>
+              <button type="button" data-section="sampling">Sampling &amp; Penalties</button>
+            </nav>
+          </div>
+          <div class="settings-main">
+            <div class="settings-section" data-section="load">
+              <div class="field" data-search="context length ctx">
+                <label for="ms-context">Context length</label>
+                <input id="ms-context" type="number" min="256" placeholder="Model default">
+                <p class="help">Tokens. 32768 is 32k. Leave empty to use the model default.</p>
+              </div>
+              <div class="field" data-search="kv cache">
+                <label for="ms-kv">KV cache</label>
+                <select id="ms-kv">
+                  <option value="">default</option>
+                  <option value="int8">int8</option>
+                  <option value="int4">int4</option>
+                  <option value="fp16">fp16</option>
+                  <option value="auto">auto</option>
+                </select>
+              </div>
+              <div class="field" data-search="prefill">
+                <label for="ms-prefill">Prefill</label>
+                <input id="ms-prefill" type="text" placeholder="Empty uses the model default">
+              </div>
+              <div class="field" data-search="mmproj vision">
+                <label class="check-row"><input id="ms-mmproj-on" type="checkbox"> Load mmproj</label>
+                <p class="help">Pictures need the vision engine and an mmproj file.</p>
+              </div>
+              <div class="field" data-search="mmproj path">
+                <label for="ms-mmproj">mmproj path</label>
+                <input id="ms-mmproj" type="text" placeholder="Path to the mmproj GGUF">
+              </div>
+              <div class="field" data-search="vision gpu cpu">
+                <label for="ms-vision">Vision</label>
+                <select id="ms-vision">
+                  <option value="gpu">GPU</option>
+                  <option value="cpu">CPU</option>
+                  <option value="off">Off</option>
+                </select>
+              </div>
+              <div class="field" id="ms-mtp-field" data-search="mtp speculative">
+                <label for="ms-mtp">MTP</label>
+                <select id="ms-mtp">
+                  <option value="off">off</option>
+                  <option value="auto">auto</option>
+                  <option value="on">on</option>
+                </select>
+              </div>
+              <div class="field" id="ms-spec-field" data-search="spec draft">
+                <label for="ms-spec">Speculative tokens</label>
+                <input id="ms-spec" type="number" min="1" placeholder="Model default">
+              </div>
+            </div>
+            <div class="settings-section" data-section="chat" hidden>
+              <div class="field" data-search="system prompt">
+                <label for="ms-system">System prompt</label>
+                <textarea id="ms-system" rows="6" placeholder="Optional instruction sent before the chat."></textarea>
+              </div>
+              <div class="field" data-search="reasoning budget">
+                <label for="ms-budget">Reasoning budget</label>
+                <input id="ms-budget" type="number" min="0" placeholder="Model default">
+                <p class="help">Leave empty to use the model default.</p>
+              </div>
+              <div class="field" data-search="thinking effort">
+                <label for="ms-effort">Thinking</label>
+                <select id="ms-effort">
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                </select>
+              </div>
+              <div class="field" data-search="max output">
+                <label for="ms-max">Max output tokens</label>
+                <input id="ms-max" type="number" min="1" placeholder="Model default">
+              </div>
+              <div class="field" data-search="seed">
+                <label for="ms-seed">Seed</label>
+                <input id="ms-seed" type="number" min="0" placeholder="Model default">
+              </div>
+              <div class="field" data-search="stop sequences">
+                <label for="ms-stop">Stop sequences</label>
+                <textarea id="ms-stop" rows="3" placeholder="One per line"></textarea>
+              </div>
+            </div>
+            <div class="settings-section" data-section="sampling" hidden>
+              <div class="field" data-search="temperature">
+                <label for="ms-temp">Temperature</label>
+                <input id="ms-temp" type="number" min="0" max="2" step="0.01" placeholder="1">
+              </div>
+              <div class="field" data-search="top p">
+                <label for="ms-top-p">Top P</label>
+                <input id="ms-top-p" type="number" min="0" max="1" step="0.01" placeholder="0.95">
+              </div>
+              <div class="field" data-search="top k">
+                <label for="ms-top-k">Top K</label>
+                <input id="ms-top-k" type="number" min="0" max="64" placeholder="20">
+              </div>
+              <div class="field" data-search="min p">
+                <label for="ms-min-p">Min P</label>
+                <input id="ms-min-p" type="number" min="0" max="1" step="0.01" placeholder="Model default">
+              </div>
+              <div class="field" data-search="repeat penalty">
+                <label for="ms-repeat">Repeat penalty</label>
+                <input id="ms-repeat" type="number" min="0" step="0.01" placeholder="Model default">
+              </div>
+              <div class="field" data-search="repeat last">
+                <label for="ms-repeat-n">Repeat last N</label>
+                <input id="ms-repeat-n" type="number" min="0" placeholder="Model default">
+              </div>
+              <div class="field" data-search="presence penalty">
+                <label for="ms-presence">Presence penalty</label>
+                <input id="ms-presence" type="number" step="0.01" placeholder="Model default">
+              </div>
+              <div class="field" data-search="frequency penalty">
+                <label for="ms-frequency">Frequency penalty</label>
+                <input id="ms-frequency" type="number" step="0.01" placeholder="Model default">
+              </div>
+            </div>
+            <p id="model-settings-empty" class="quiet" hidden>No settings match that search.</p>
+            <p id="model-settings-note" class="quiet"></p>
+          </div>
+        </div>
+      </section>
+      <section id="page-api" class="page" hidden>
+        <h1>API</h1>
+        <p class="lead">Chat Completions and the models list are at <code>/inference/v1</code>. Loopback needs no API key.</p>
+        <article class="card">
+          <div class="field">
+            <label>Endpoint</label>
+            <div class="copy-row">
+              <code id="api-base"></code>
+              <button type="button" id="copy-api" class="btn">Copy</button>
+            </div>
+          </div>
+          <p class="quiet">Also available: <code>/v1/chat/completions</code>, <code>/v1/models</code>, <code>/health</code>, <code>/props</code>, <code>/slots</code>.</p>
+        </article>
+      </section>
+      <section id="page-chat" class="page chat-page">
+        <header class="chat-head">
+          <div>
+            <div id="chat-title" class="chat-title">New chat</div>
+            <button type="button" id="model-status" class="model-chip quiet">No model loaded</button>
+          </div>
+          <div class="chat-head-end">
+            <div id="font-size" class="font-size" title="Chat font size">
+              <button type="button" data-font="s">S</button>
+              <button type="button" data-font="m">M</button>
+              <button type="button" data-font="l">L</button>
+              <button type="button" data-font="xl">XL</button>
+              <button type="button" data-font="xxl">XXL</button>
+            </div>
+            <button type="button" id="chat-new" class="btn">New chat</button>
+          </div>
+        </header>
+        <section id="transcript" class="transcript chat-scroll"></section>
+        <div id="drop-mask" class="drop-mask" hidden>Drop files to attach</div>
+        <div id="preview-layer" class="preview-layer" hidden>
+          <button type="button" id="preview-close" class="preview-close" title="Close" aria-label="Close">×</button>
+          <div id="preview-body" class="preview-body"></div>
+        </div>
+        <form id="composer-form" class="chat-composer">
+          <div id="attach-row" class="attach-row"></div>
+          <textarea id="composer" rows="2" maxlength="32000" placeholder="Type a message..."></textarea>
+          <div class="composer-bar">
+            <label class="round-key" title="Attach files">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+              <input id="file-input" type="file" multiple hidden>
+            </label>
+            <div class="composer-end">
+              <div class="gauge-wrap">
+                <button type="button" id="gauge" class="ctx-dial" aria-label="Context usage" aria-expanded="false">
+                  <svg viewBox="0 0 32 32" aria-hidden="true">
+                    <circle class="ctx-track" cx="16" cy="16" r="11"></circle>
+                    <circle id="gauge-arc" class="ctx-arc" cx="16" cy="16" r="11"></circle>
+                  </svg>
+                </button>
+                <div id="gauge-panel" class="gauge-panel" hidden>
+                  <div class="gauge-head">
+                    <strong>Context</strong>
+                    <span class="quiet">·</span>
+                    <span id="gauge-usage" class="mono">–</span>
+                  </div>
+                  <div id="gauge-meta" class="gauge-meta quiet"></div>
+                  <div class="gauge-bar" id="gauge-bar"><i id="gauge-fill"></i></div>
+                  <div id="gauge-live" class="gauge-live" hidden></div>
+                  <div id="gauge-speeds" class="gauge-speeds" hidden></div>
+                  <button type="button" id="gauge-more" class="gauge-more" hidden>Token usage details</button>
+                  <div id="gauge-details" class="gauge-details" hidden></div>
+                </div>
+              </div>
+              <span id="live-stats" class="live-stats" hidden></span>
+              <div class="model-chip-wrap">
+                <button type="button" id="loaded-model" class="loaded-model">No model loaded</button>
+                <div id="chat-params" class="chat-params" hidden>
+                  <p class="help">Empty fields use the model default. Temperature, Top P, and Top K stay 1 / 0.95 / 20 when empty.</p>
+                  <label>Reasoning budget <input id="qp-budget" type="number" min="0" placeholder="Model default"></label>
+                  <label>Max output <input id="qp-max" type="number" min="1" placeholder="Model default"></label>
+                  <label>Seed <input id="qp-seed" type="number" min="0" placeholder="Model default"></label>
+                  <label>Temperature <input id="qp-temp" type="number" min="0" max="2" step="0.01" placeholder="1"></label>
+                  <label>Top P <input id="qp-top-p" type="number" min="0" max="1" step="0.01" placeholder="0.95"></label>
+                  <label>Top K <input id="qp-top-k" type="number" min="0" max="64" placeholder="20"></label>
+                  <label>Min P <input id="qp-min-p" type="number" min="0" max="1" step="0.01" placeholder="Model default"></label>
+                  <label>Repeat penalty <input id="qp-repeat" type="number" min="0" step="0.01" placeholder="Model default"></label>
+                  <label>Repeat last N <input id="qp-repeat-n" type="number" min="0" placeholder="Model default"></label>
+                  <label>Presence penalty <input id="qp-presence" type="number" step="0.01" placeholder="Model default"></label>
+                  <label>Frequency penalty <input id="qp-frequency" type="number" step="0.01" placeholder="Model default"></label>
+                </div>
+              </div>
+              <div class="reason-wrap">
+                <button type="button" id="reason-btn" class="reason-btn" title="Reasoning effort" aria-label="Reasoning effort">
+                  <svg class="icon" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 1 3.5 10.8V16H8.5v-2.2A6 6 0 0 1 12 3z"/></svg>
+                  <span id="reason-label"></span>
+                </button>
+                <div id="reason-menu" class="reason-menu" hidden>
+                  <button type="button" data-effort="low">Low</button>
+                  <button type="button" data-effort="medium">Medium</button>
+                  <button type="button" data-effort="high">High</button>
+                </div>
+              </div>
+              <button type="button" id="stop-btn" class="round-key stop" hidden title="Stop">
+                <svg class="icon" viewBox="0 0 24 24"><path d="M8 8h8v8H8z"/></svg>
+              </button>
+              <button type="submit" id="send-btn" class="send" title="Send" disabled>
+                <svg class="icon" viewBox="0 0 24 24"><path d="M12 19V5M12 5l-6 6M12 5l6 6"/></svg>
+              </button>
+            </div>
+          </div>
+        </form>
+      </section>
+      <section id="page-settings" class="page settings-page" hidden>
+        <div class="settings-head">
+          <h1>Settings</h1>
+          <p class="lead">The page port, network access, tools, skills, and About. Model load and chat values are on each model's Setting page.</p>
+        </div>
+        <div class="settings-layout">
+          <div class="settings-side">
+            <input id="settings-search" type="search" placeholder="Search settings">
+            <nav id="settings-nav" class="settings-nav">
+              <button type="button" data-section="environment" aria-current="page">Environment</button>
+              <button type="button" data-section="display">Display</button>
+              <button type="button" data-section="tools">Tools</button>
+              <button type="button" data-section="skills">Skills</button>
+              <button type="button" data-section="about">About</button>
+            </nav>
+          </div>
+          <div class="settings-main">
+            <div class="settings-section" data-section="environment">
+              <div class="field" data-search="port">
+                <label for="set-port">Default port</label>
+                <input id="set-port" type="number" min="1" max="65535">
+                <p class="help">Used the next time START.bat opens the page.</p>
+              </div>
+              <div class="field" data-search="lan network access">
+                <label for="set-access">Network access</label>
+                <select id="set-access">
+                  <option value="local">This PC only</option>
+                  <option value="lan">This PC and the local network</option>
+                </select>
+                <p class="help">LAN access also starts on the next START.bat. The page and API then have no key.</p>
+              </div>
+            </div>
+            <div class="settings-section" data-section="display" hidden>
+              <div class="field" data-search="content width">
+                <label for="set-width">Chat content width</label>
+                <input id="set-width" type="number" min="-1">
+                <p class="help">Pixels. Use -1 for the full chat column.</p>
+              </div>
+            </div>
+            <div class="settings-section" data-section="tools" hidden>
+              <div class="field" data-search="enable tools">
+                <label class="check-row"><input id="set-tools-on" type="checkbox"> Use tools in Chat</label>
+              </div>
+              <div class="field" data-search="permission">
+                <label for="set-tools-mode">Permission</label>
+                <select id="set-tools-mode">
+                  <option value="ask">Ask every time</option>
+                  <option value="auto">Ask unless always allowed</option>
+                  <option value="bypass">Run without asking</option>
+                </select>
+                <p class="help">Portable Chat runs a tool at once when Always allow is on. Other calls wait until you turn Always allow on.</p>
+              </div>
+              <div class="field" data-search="workspace folder">
+                <label for="set-tools-workspace">Tool workspace</label>
+                <input id="set-tools-workspace" type="text" placeholder="Empty uses this output folder">
+              </div>
+              <div class="field" data-search="mcp servers">
+                <label class="check-row"><input id="set-mcp-on" type="checkbox"> Enable MCP</label>
+                <p class="help">Reload the model after you add or change MCP servers.</p>
+              </div>
+              <div id="mcp-servers" class="mcp-list"></div>
+              <div class="field" data-search="add mcp">
+                <label for="mcp-name">Add MCP server</label>
+                <input id="mcp-name" type="text" placeholder="Name">
+                <input id="mcp-command" type="text" placeholder="Command, for example npx">
+                <input id="mcp-args" type="text" placeholder="Arguments">
+                <input id="mcp-url" type="text" placeholder="Or an HTTP URL">
+                <button type="button" id="mcp-add" class="btn">Add server</button>
+              </div>
+              <div id="tools-groups" class="tools-groups"></div>
+            </div>
+            <div class="settings-section" data-section="skills" hidden>
+              <div class="field" data-search="skills">
+                <label>Skills</label>
+                <p class="help">An enabled skill is added to the system prompt.</p>
+              </div>
+              <div id="skills-list" class="skills-list"></div>
+              <div class="field" data-search="add skill">
+                <label for="skill-name">Add skill</label>
+                <input id="skill-name" type="text" placeholder="Name">
+                <input id="skill-desc" type="text" placeholder="Short description">
+                <textarea id="skill-text" rows="5" placeholder="Instructions for the model"></textarea>
+                <button type="button" id="skill-add" class="btn">Add skill</button>
+              </div>
+            </div>
+            <div class="settings-section" data-section="about" hidden>
+              <div class="field" data-search="about version">
+                <label>Page version</label>
+                <p id="page-version">1.0.0</p>
+              </div>
+              <div class="field" data-search="github repository">
+                <label>Repository</label>
+                <p><a href="https://github.com/mirabarukaso/Strata" target="_blank" rel="noreferrer">github.com/mirabarukaso/Strata</a></p>
+              </div>
+              <div class="field" data-search="docs portable readme">
+                <label>Docs</label>
+                <ul class="about-links">
+                  <li><a href="https://github.com/mirabarukaso/Strata/blob/portable/README.md" target="_blank" rel="noreferrer">Portable README</a></li>
+                  <li><a href="https://github.com/mirabarukaso/Strata/blob/portable/docs/PORTABLE.md" target="_blank" rel="noreferrer">Portable spec</a></li>
+                  <li><a href="https://github.com/mirabarukaso/Strata/blob/portable/docs/PORTABLE_CHANGES.md" target="_blank" rel="noreferrer">Changes versus main</a></li>
+                  <li><a href="https://github.com/mirabarukaso/Strata/blob/portable/README.official.md" target="_blank" rel="noreferrer">Official Strata cover</a></li>
+                </ul>
+              </div>
+            </div>
+            <p id="settings-empty" class="quiet" hidden>No settings match that search.</p>
+            <p id="settings-note" class="quiet"></p>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+  <script src="/web/vendor/katex/dist/katex.min.js"></script>
+  <script src="/web/markdown.js"></script>
+  <script src="/web/app.js"></script>
+</body>
+</html>

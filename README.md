@@ -23,9 +23,10 @@ The engine is a command-line program. `CONFIG.bat` opens a local profile window.
 compile scripts in this folder. Compile objects, staged engines, the uv environment, and start
 scripts go in the output directory you choose. That folder must be outside the repo.
 
-Copy the output directory to another folder or another PC. Run the start scripts from
-`<output>\models\<label>`. The program keeps its writes inside the output directory. Model files may stay
-in another folder; those paths are the only outside paths the start scripts use.
+Copy the output directory to another folder or another PC. Run `<output>\START.bat` to open Chat.
+Each model's engine start scripts stay in `<output>\models\<label>`. The program keeps its writes
+inside the output directory. Model files may stay in another folder; those paths are the only
+outside paths the start scripts use.
 
 This branch does **not** run `setup.py`, `install.ps1`, the NSIS installer, or the Tauri app. It
 does not write uninstall entries, start-with-Windows entries, or the user PATH. It does not
@@ -64,6 +65,11 @@ keeps its own folder:
   serve\
   tools\
   strata_control\
+  web\
+  portable\
+  chats\
+  ui.json
+  START.bat
   .venv\
   state\
   cache\
@@ -75,19 +81,25 @@ keeps its own folder:
       START-OFFLINE.bat
       START-TEXT.bat          (only when this start set mmproj)
       config.json
+      chat-defaults.json
       tokenizer\
       prepare\
 ```
 
 On the Start page, set the output directory and the model path. The window lists the engines
 staged in that output directory. A model folder or GGUF header picks the matching core and fills
-CUDA arch from that core's `BUILD.json`. Then generate the start bats. Start generation copies the serve runtime into that
-folder and creates the uv environment there. The window stays usable while that runs. When it
-finishes, a dialog names the start bat to run. `START.bat` talks HTTP on
-`http://127.0.0.1:8080` unless you change the port. The Start page can save another default port,
-because `8080` is often already in use. `START-ENGINE.bat` loads the model with the engine
-`--serve` line protocol. That is not the HTTP API. If this start set an mmproj path, generation
-also writes `START-TEXT.bat`. That bat keeps the same settings and does not load mmproj.
+CUDA arch from that core's `BUILD.json`. Then generate the start bats. Start generation copies the
+runtime into that folder and creates the uv environment there. The copied `serve` folder does not
+include the official chat page. The window stays usable while that runs. When it finishes, a
+dialog names `<output>\START.bat`. That bat opens the portable page and does not load a model. Models has Load and Stop.
+Chat shows the loaded model, streams replies, and shows a context ring with live tok/s. Models shows a measured
+model's average decode tok/s. Each model's Setting page holds load, mmproj, context, Chat, and Sampling.
+Settings lists Environment, Display, Tools, Skills, and About. About shows page version 1.0.0.
+The API page shows `/inference/v1`. Load and switch output stays in
+the `START.bat` window. The page sources stay in `profile-configuration/web`. Official
+`terminal/serve/web` is not used. Each model's `START.bat` still loads that model with the engine `--serve`
+line protocol. If this start set an mmproj path, generation also writes `START-TEXT.bat`. That
+bat keeps the same settings and does not load mmproj.
 
 The Start page checks compile settings only. It does not open the model. If the staged core does
 not match, start-script generation stops and names the `BUILD-<core>.bat` to run again.
@@ -114,7 +126,7 @@ A split set must have every shard beside the chosen file. For Qwen4, the start c
 `--ple-gguf` at the shard that holds the PLE table.
 
 ```bat
-E:\Strata-out\models\MyModel\START.bat
+E:\Strata-out\START.bat
 ```
 
 mmproj is optional. Leave the mmproj path empty for a text-only start. Set the mmproj path to
@@ -126,25 +138,40 @@ Copy the output directory and start it there:
 
 ```bat
 xcopy /e /i /y E:\Strata-out F:\Strata-out
-F:\Strata-out\models\MyModel\START.bat
+F:\Strata-out\START.bat
 ```
 
 If you later move the GGUF or mmproj, edit the paths in `<output>\models\<label>\config.json` and
 `<output>\models\<label>\START-ENGINE.bat`. The program files stay inside the output directory.
 
-## HTTP and the engine
+## Chat start
 
-The engine `--serve` flag talks a stdin/stdout line protocol. Chat clients and
-`http://127.0.0.1:8080` need `serve\server.py`, which starts the engine and speaks
-OpenAI- and Anthropic-compatible HTTP.
+`<output>\START.bat` starts the portable host on `127.0.0.1` and opens the page. It does not load
+a model. Models lists the generated models in that output folder. Load starts that model's
+`config.json` and `chat-defaults.json`. Stop unloads it. Chat shows the loaded model and cannot
+switch it. Replies stream in. Drop files on Chat to attach them, remove a pending attachment,
+and click a picture or file to preview it. Edit a user message in its bubble. Thinking stays collapsed until opened. Sent pictures and files stay
+visible in history. Chat renders markdown tables and formulas. Click the model name to change
+Chat and Sampling values; leaving that panel saves them. Temperature, Top P, and Top K default
+to 1, 0.95, and 20. Other Setting fields use the model default when empty. Chat font size is on the Chat page. Chat history stays in `<output>\chats`
+and is shared by every model. Chat shows a context ring and live tok/s. Each model's Setting page holds load,
+Chat, and Sampling. Settings lists Environment, Display, Tools, Skills, and About. About shows
+page version 1.0.0 and links to this repo. External clients use `http://127.0.0.1:<port>/inference/v1`. The official
+chat page is not used. Load output stays in the `START.bat` window.
+
+## Engine start
+
+The engine `--serve` flag talks a stdin/stdout line protocol. A model's `START.bat` starts that
+protocol. It does not start `serve\server.py` and it does not open the official chat page.
 
 The JSON config is `<output>\models\<label>\config.json`. Its `args` do not include `--serve`;
-`serve\server.py` adds that flag. A vision section is written when vision is on and an mmproj
+the start bat adds that flag. A vision section is written when vision is on and an mmproj
 file is set. `config-text.json` is the same start without that vision section.
 
-HTTP uses the uv virtual environment in `<output>\.venv`. Staging a core or generating start files
-creates that environment with uv and installs `requirements.txt` into it. The first stage needs uv
-on the PC. The target PC should use the same Python version the venv was made with.
+Tokenizer extract and Qwen4 prepare use the uv virtual environment in `<output>\.venv`. Staging a
+core or generating start files creates that environment with uv and installs `requirements.txt`
+into it. The first stage needs uv on the PC. The target PC should use the same Python version
+the venv was made with.
 
 ## Environment
 
@@ -160,9 +187,9 @@ This branch does **not** block the network by default. There is no telemetry. Mo
 already be on disk; the profile app does not download them.
 
 The first engine stage may use the network so uv can install Python packages into `<output>\.venv`.
-After that, a normal HTTP start stays local unless you point a client at an outside service.
+After that, a normal engine start stays local unless you point a client at an outside service.
 
-Optional offline HTTP start sets `STRATA_NO_ACQUIRE=1`, `STRATA_NO_AUTO_UPDATE=1`,
+Optional offline start sets `STRATA_NO_ACQUIRE=1`, `STRATA_NO_AUTO_UPDATE=1`,
 `STRATA_UPDATE_CHECK=0`, and `STRATA_FEED_MODELS=0`. The evaluation is in
 [docs/PORTABLE.md](docs/PORTABLE.md#network).
 
