@@ -72,6 +72,11 @@ build-vision-cuda12.bat
 /build-release*/
 /terminal/dist/
 /dist/
+/BUILD-*.bat
+/profile-configuration/out/
+/profile-configuration/settings.json
+/profile-configuration/profiles/*.json
+!/profile-configuration/profiles/.gitkeep
 *.done
 /engine/third_party/*.zip
 /terminal/third_party/*.zip

@@ -122,7 +122,10 @@ class Launchers(unittest.TestCase):
             self.assertIn("PYTHONNOUSERSITE", text)
 
     def test_start_here_setup_and_update_use_it(self):
-        bat = (ROOT.parent / "START-HERE.bat").read_text(encoding="utf-8")
+        start_here = ROOT.parent / "START-HERE.bat"
+        if not start_here.is_file():
+            self.skipTest("portable branch has no START-HERE.bat")
+        bat = start_here.read_text(encoding="utf-8")
         self.assertLess(bat.index('if exist "python\\python.exe" goto bundled'), bat.index("call :findpy"))
         sh = (ROOT.parent / "setup.sh").read_text(encoding="utf-8")
         self.assertLess(sh.index("exec python/bin/python3"), sh.index("if [ ! -x .venv/bin/python ]"))

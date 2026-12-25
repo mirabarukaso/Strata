@@ -1,0 +1,730 @@
+"""Write compile bats, stage engine cores into dist, and write start bats. Does not download."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from catalog import can_use_mmproj, compile_defaults, engine, start_defaults, wants_vision_compile  # noqa: E402
+from check import check_core  # noqa: E402
+from settings import default_port, output_dir, parse_port, validate_output_dir  # noqa: E402
+
+
+SKIP_DIR_NAMES = {"__pycache__", ".pytest_cache", ".mypy_cache", "fixtures", "vision", "trellis"}
+CUDA_DLLS = ("cublas64_13.dll", "cublasLt64_13.dll", "cudart64_13.dll")
+
+
+def checkout_root() -> Path:
+    return HERE.parent
+
+
+def default_dist() -> Path:
+    override = (os.environ.get("STRATA_PORTABLE_DIST") or "").strip()
+    if override:
+        return validate_output_dir(override)
+    saved = output_dir()
+    if saved is None:
+        raise RuntimeError("Set the output directory on the Start page. It must be outside the repo.")
+    return saved
+
+
+def build_dir_for(core: str) -> Path:
+    return default_dist() / f"build-{core}"
+
+
+def ready_dist() -> Path:
+    dist = default_dist()
+    dist.mkdir(parents=True, exist_ok=True)
+    adopt_legacy_engines(dist)
+    return dist
+
+
+def adopt_legacy_engines(dist: Path) -> None:
+    """Copy engines staged in the old repo dist folder into the output directory."""
+    legacy = checkout_root() / "dist" / "engines"
+    target = Path(dist) / "engines"
+    if not legacy.is_dir():
+        return
+    if legacy.resolve() == target.resolve():
+        return
+    target.mkdir(parents=True, exist_ok=True)
+    for folder in legacy.iterdir():
+        if not folder.is_dir() or not (folder / "BUILD.json").is_file():
+            continue
+        dest = target / folder.name
+        if dest.exists():
+            continue
+        shutil.copytree(folder, dest)
+
+
+def slug(name: str) -> str:
+    text = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-._")
+    return text or "model"
+
+
+def parse_context(text) -> int:
+    raw = str(text).strip().lower().replace(" ", "").replace("_", "").replace(",", "")
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(k|m)?", raw)
+    if not match:
+        raise ValueError(f"{text!r} is not a context size. Use 32k, 64k, 128k or a token count.")
+    value = float(match.group(1)) * {"k": 1024, "m": 1024 * 1024, None: 1}[match.group(2)]
+    tokens = int(round(value))
+    if tokens < 1024:
+        raise ValueError(f"context {tokens} is too small")
+    return tokens
+
+
+def write_bat(path: Path, lines: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\r\n")
+
+
+def save_profile(kind: str, name: str, data: dict) -> Path:
+    folder = HERE / "profiles"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{kind}-{slug(name)}.json"
+    path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    return path
+
+
+def cmake_defs(core: str, values: dict) -> list[str]:
+    spec = engine(core)
+    arch = str(values.get("cuda_arch") or "75")
+    defs = [f"-DCMAKE_BUILD_TYPE={values.get('build_type') or 'Release'}"]
+    if spec["program"] == "strata-vision":
+        defs += [
+            "-DSTRATA_VISION_CUDA=ON",
+            "-DSTRATA_PORTABLE=ON",
+            f"-DCMAKE_CUDA_ARCHITECTURES={arch}",
+            '-DCMAKE_CUDA_COMPILER="%STRATA_NVCC%"',
+            '-DCUDAToolkit_ROOT="%CUDA_PATH%"',
+        ]
+        return defs
+    defs += [
+        f"-DSTRATA_BUILD_TESTS={values.get('tests') or 'OFF'}",
+        "-DSTRATA_ENABLE_CUDA=ON",
+        f"-DCMAKE_CUDA_ARCHITECTURES={arch}",
+        '-DCMAKE_CUDA_COMPILER="%STRATA_NVCC%"',
+        '-DCUDAToolkit_ROOT="%CUDA_PATH%"',
+    ]
+    if spec["geometry"]:
+        defs.append(f"-DSTRATA_GEOMETRY={spec['geometry']}")
+    defs.extend(spec["cmake_flags"])
+    if spec["program"] == "strata":
+        defs.append("-DSTRATA_Q6K_EXPERTS=ON")
+    return defs
+
+
+def write_build_bat(core: str, values: dict | None = None) -> Path:
+    spec = engine(core)
+    values = {**compile_defaults(core), **(values or {})}
+    root = checkout_root()
+    dist = default_dist()
+    build_dir = dist / f"build-{core}"
+    source = spec["source"].replace("/", "\\")
+    defs = " ".join(cmake_defs(core, values))
+    bat = root / f"BUILD-{core}.bat"
+    dist_text = str(dist)
+    lines = [
+        "@echo off",
+        f"rem Compile the {core} core and stage it into the output directory.",
+        "setlocal",
+        'cd /d "%~dp0"',
+        f'set "STRATA_PORTABLE_DIST={dist_text}"',
+        'set "CUDA135=%ProgramFiles%\\NVIDIA GPU Computing Toolkit\\CUDA\\v13.5"',
+        'if not exist "%CUDA135%\\bin\\nvcc.exe" (',
+        "  echo CUDA 13.5 was not found.",
+        "  exit /b 1",
+        ")",
+        'set "CUDA_PATH=%CUDA135%"',
+        'set "CUDA_HOME=%CUDA135%"',
+        'set "STRATA_NVCC=%CUDA135%\\bin\\nvcc.exe"',
+        'set "PATH=%CUDA135%\\bin;%CUDA135%\\bin\\x64;%ProgramFiles%\\CMake\\bin;%PATH%"',
+        'if exist "%APPDATA%\\Python\\Python313\\Scripts\\ninja.exe" set "PATH=%APPDATA%\\Python\\Python313\\Scripts;%PATH%"',
+        'if exist "%ProgramFiles%\\Microsoft Visual Studio\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\Ninja" set "PATH=%ProgramFiles%\\Microsoft Visual Studio\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\Ninja;%PATH%"',
+        'if exist "%ProgramFiles(x86)%\\Microsoft Visual Studio\\2022\\BuildTools\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\Ninja" set "PATH=%ProgramFiles(x86)%\\Microsoft Visual Studio\\2022\\BuildTools\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\Ninja;%PATH%"',
+        'set "VCVARS="',
+        'if defined STRATA_VCVARS if exist "%STRATA_VCVARS%" set "VCVARS=%STRATA_VCVARS%"',
+        'if not defined VCVARS if exist "%ProgramFiles%\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\Build\\vcvars64.bat" set "VCVARS=%ProgramFiles%\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\Build\\vcvars64.bat"',
+        'if not defined VCVARS if exist "%ProgramFiles%\\Microsoft Visual Studio\\2022\\Community\\VC\\Auxiliary\\Build\\vcvars64.bat" set "VCVARS=%ProgramFiles%\\Microsoft Visual Studio\\2022\\Community\\VC\\Auxiliary\\Build\\vcvars64.bat"',
+        "if not defined VCVARS (",
+        "  echo Visual Studio 2022 vcvars64.bat was not found.",
+        "  exit /b 1",
+        ")",
+        "where cmake >nul 2>nul",
+        "if errorlevel 1 (",
+        "  echo cmake is not on PATH.",
+        "  exit /b 1",
+        ")",
+        "where ninja >nul 2>nul",
+        "if errorlevel 1 (",
+        "  echo ninja is not on PATH.",
+        "  exit /b 1",
+        ")",
+        'call "%VCVARS%"',
+        "if errorlevel 1 exit /b 1",
+        f'cmake -S "{source}" -B "{build_dir}" -G Ninja {defs}',
+        "if errorlevel 1 exit /b 1",
+        f'cmake --build "{build_dir}" --target {spec["target"]}',
+        "if errorlevel 1 exit /b 1",
+        f'"{sys.executable}" "%~dp0profile-configuration\\generate.py" stage --core {core} --arch {values.get("cuda_arch") or "75"}',
+        "if errorlevel 1 exit /b 1",
+        f"echo Staged %STRATA_PORTABLE_DIST%\\engines\\{core}",
+    ]
+    chain_vision = wants_vision_compile(core, values)
+    if chain_vision:
+        lines += [
+            'if not exist "%STRATA_PORTABLE_DIST%\\engines\\vision\\strata-vision.exe" (',
+            "  echo Picture reader is missing. Building vision.",
+            '  if not exist "%~dp0BUILD-vision.bat" (',
+            "    echo BUILD-vision.bat is missing. Generate it from CONFIG.bat.",
+            "    exit /b 1",
+            "  )",
+            '  call "%~dp0BUILD-vision.bat"',
+            "  if errorlevel 1 exit /b 1",
+            ")",
+        ]
+    lines += [
+        "exit /b 0",
+    ]
+    write_bat(bat, lines)
+    save_profile("compile", core, values)
+    if chain_vision:
+        write_build_bat("vision", {"cuda_arch": values.get("cuda_arch") or "75"})
+    return bat
+
+
+def find_built_exe(core: str) -> Path:
+    spec = engine(core)
+    build = build_dir_for(core)
+    if not build.is_dir():
+        legacy = checkout_root() / f"build-{core}"
+        if legacy.is_dir():
+            build = legacy
+    names = [spec["exe"], spec["exe"].replace(".exe", "")]
+    candidates = []
+    if spec["program"] == "strata-vision":
+        candidates.extend([build / "bin" / spec["exe"], build / spec["exe"]])
+    else:
+        candidates.extend([build / spec["exe"], build / "Release" / spec["exe"]])
+    for path in candidates:
+        if path.is_file():
+            return path
+    if build.is_dir():
+        for name in names:
+            hits = list(build.rglob(name if name.endswith(".exe") else name + ".exe"))
+            if hits:
+                return hits[0]
+    raise FileNotFoundError(f"built program for {core} was not found under {build}")
+
+
+def copy_cuda_dlls(dst: Path) -> None:
+    cuda = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA GPU Computing Toolkit" / "CUDA" / "v13.5" / "bin" / "x64"
+    for name in CUDA_DLLS:
+        src = cuda / name
+        if src.is_file():
+            shutil.copy2(src, dst / name)
+
+
+def stage_core(core: str, arch: str = "75") -> Path:
+    spec = engine(core)
+    exe = find_built_exe(core)
+    dist = default_dist()
+    folder = dist / "engines" / core
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    shutil.copy2(exe, folder / spec["exe"])
+    copy_cuda_dlls(folder)
+    stamp = {
+        "core": core,
+        "program": spec["program"],
+        "exe": spec["exe"],
+        "geometry": spec["geometry"],
+        "cuda_arch": str(arch),
+        "backend": "cuda",
+        "vision_cuda": "ON" if core == "vision" else "",
+        "build_dir": str(exe.parent),
+    }
+    (folder / "BUILD.json").write_text(json.dumps(stamp, indent=1), encoding="utf-8")
+    ensure_runtime(dist)
+    return folder
+
+
+def _skip_copy(directory: str, names: list[str]) -> set[str]:
+    skipped = set()
+    for name in names:
+        if name in SKIP_DIR_NAMES or name.startswith("test_") or name.endswith(".pyc"):
+            skipped.add(name)
+        elif name.startswith("test") and name.endswith((".py", ".js")):
+            skipped.add(name)
+    return skipped
+
+
+def copy_runtime_tree(src: Path, dst: Path) -> None:
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst, ignore=_skip_copy)
+
+
+def ensure_runtime(dist: Path) -> None:
+    terminal = checkout_root() / "terminal"
+    dist.mkdir(parents=True, exist_ok=True)
+    for name in ("serve", "strata_control", "tools", "data"):
+        target = dist / name
+        if not target.exists():
+            copy_runtime_tree(terminal / name, target)
+    req = dist / "requirements.txt"
+    if not req.is_file():
+        shutil.copy2(terminal / "requirements.txt", req)
+    for folder in ("config", "release", "state", "cache/pip", "cache/uv", "tmp", "tokenizer", "prepare"):
+        (dist / folder).mkdir(parents=True, exist_ok=True)
+    ensure_uv_venv(dist, req)
+    site = dist / "site-packages"
+    if site.exists():
+        shutil.rmtree(site)
+
+
+def find_uv() -> str:
+    found = shutil.which("uv")
+    if found:
+        return found
+    home = Path.home()
+    candidates = [
+        home / "AppData" / "Roaming" / "Python" / "Python313" / "Scripts" / "uv.exe",
+        home / "AppData" / "Roaming" / "Python" / "Python312" / "Scripts" / "uv.exe",
+        home / "AppData" / "Local" / "Programs" / "uv" / "uv.exe",
+        Path(sys.executable).resolve().parent / "Scripts" / "uv.exe",
+        Path(sys.executable).resolve().parent / "uv.exe",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    raise FileNotFoundError("uv was not found. Install uv, then stage a core or generate start files again.")
+
+
+def venv_python(dist: Path) -> Path:
+    if os.name == "nt":
+        return Path(dist) / ".venv" / "Scripts" / "python.exe"
+    return Path(dist) / ".venv" / "bin" / "python"
+
+
+def ensure_uv_venv(dist: Path, req: Path) -> Path:
+    uv = find_uv()
+    venv = dist / ".venv"
+    py = venv_python(dist)
+    marker = venv / ".requirements-ok"
+    env = os.environ.copy()
+    env["UV_CACHE_DIR"] = str(dist / "cache" / "uv")
+    env["UV_NO_PROGRESS"] = "1"
+    if not py.is_file():
+        if venv.exists():
+            shutil.rmtree(venv)
+        created = subprocess.run(
+            [
+                uv,
+                "venv",
+                str(venv),
+                "--python",
+                sys.executable,
+                "--relocatable",
+                "--no-python-downloads",
+                "--link-mode",
+                "copy",
+            ],
+            check=False,
+            env=env,
+        )
+        if created.returncode != 0 or not py.is_file():
+            raise RuntimeError("uv venv in the output directory failed")
+    if not marker.is_file():
+        installed = subprocess.run(
+            [uv, "pip", "install", "--python", str(py), "-r", str(req)],
+            check=False,
+            env=env,
+        )
+        if installed.returncode != 0:
+            raise RuntimeError("uv pip install into the output directory failed")
+        marker.write_text("ok\n", encoding="utf-8")
+    return py
+
+
+def resolve_model(path: Path) -> Path:
+    path = path.expanduser().resolve()
+    if path.is_file():
+        return path
+    if path.is_dir():
+        shards = sorted(path.glob("*.gguf"))
+        first = [p for p in shards if "00001-of-" in p.name.lower()]
+        pick = first or [p for p in shards if "mmproj" not in p.name.lower()] or shards or sorted(path.glob("*.strata"))
+        if pick:
+            return pick[0].resolve()
+    raise FileNotFoundError(f"model path not found: {path}")
+
+
+def find_mmproj(model: Path, explicit: str | None) -> Path | None:
+    if explicit:
+        path = Path(explicit).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"mmproj not found: {path}")
+        return path
+    hits = []
+    for path in sorted(model.parent.glob("*.gguf")):
+        if path.resolve() == model.resolve():
+            continue
+        if "mmproj" in path.name.lower():
+            hits.append(path.resolve())
+    if len(hits) > 1:
+        raise FileNotFoundError("more than one mmproj next to the model. Set the mmproj path.")
+    return hits[0] if hits else None
+
+
+def find_chat_template(model: Path, explicit: str | None) -> Path | None:
+    if explicit:
+        path = Path(explicit).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"chat template not found: {path}")
+        return path
+    for candidate in (
+        model.parent / "chat_template.jinja",
+        model.parent / "tokenizer" / "chat_template.jinja",
+        model.with_suffix(".jinja"),
+    ):
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
+def extract_tokenizer(model: Path, dest: Path) -> Path:
+    tok = dest / "tokenizer"
+    dest.mkdir(parents=True, exist_ok=True)
+    if model.suffix.lower() != ".gguf":
+        if (tok / "vocab.json").is_file():
+            return tok
+        raise FileNotFoundError(f"HTTP start needs tokenizer\\vocab.json for {model.name}")
+    tools = checkout_root() / "terminal" / "tools"
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    import strata_tokenizer  # noqa: WPS433
+
+    if tok.exists():
+        shutil.rmtree(tok)
+    strata_tokenizer.extract(str(model), str(dest))
+    if not (tok / "vocab.json").is_file():
+        raise RuntimeError(f"tokenizer extract did not write {tok / 'vocab.json'}")
+    return tok
+
+
+def _run(cmd: list[str]) -> None:
+    done = subprocess.run(cmd, check=False)
+    if done.returncode != 0:
+        raise RuntimeError("command failed: " + " ".join(cmd))
+
+
+def prepare_qwen4(model: Path, dist: Path, label: str, mtp: str) -> dict:
+    terminal = checkout_root() / "terminal"
+    for path in (terminal, terminal / "tools", terminal / "strata_control"):
+        if str(path) not in sys.path:
+            sys.path.insert(0, str(path))
+    from strata_control import qwen4_family
+
+    prep = dist / "prepare" / label
+    prep.mkdir(parents=True, exist_ok=True)
+    trunk = prep / "trunk40.gguf"
+    pack = prep / "pack"
+    profile = prep / qwen4_family.GGUF_PROFILE_FILE
+    split = terminal / "tools" / "qwen4_split_gguf.py"
+    packer = terminal / "tools" / "iq_pack.py"
+    if not trunk.is_file() or trunk.stat().st_mtime < model.stat().st_mtime:
+        _run([sys.executable, str(split), "--gguf", str(model), "--out", str(trunk)])
+    if not (pack / "native_experts.txt").is_file():
+        _run([sys.executable, str(packer), "--gguf", str(trunk), "--out", str(pack), "--compat-bf16"])
+    qwen4_family.ensure_gguf_profile(profile, backend="cuda")
+    mtp_rt = None
+    if mtp != "off":
+        mtp_rt = prep / "mtp-rt"
+        if not (mtp_rt / "dense.bin").is_file():
+            tool = terminal / "tools" / "qwen4_mtp_rt.py"
+            _run([sys.executable, str(tool), "--gguf", str(model), "--out", str(mtp_rt), "--experts", "native"])
+    return {"trunk": trunk, "ple": model, "pack": pack, "profile": profile, "mtp_rt": mtp_rt}
+
+
+def rel_if_inside(path: Path, dist: Path) -> str:
+    try:
+        return path.resolve().relative_to(dist.resolve()).as_posix()
+    except ValueError:
+        return str(path.resolve())
+
+
+def engine_arg_line(args: list[str]) -> str:
+    return " ".join(f'"{a}"' if (" " in a or "\t" in a) else a for a in args)
+
+
+def python_find_lines() -> list[str]:
+    return [
+        'set "PY=%STRATA_DIST%\\.venv\\Scripts\\python.exe"',
+        'if not exist "%PY%" (',
+        "  echo the output .venv is missing. Stage a core or generate the start files again.",
+        "  exit /b 1",
+        ")",
+    ]
+
+
+def python_server_lines(label: str, port: int) -> list[str]:
+    server = f'"%STRATA_DIST%\\serve\\server.py" --engine strata --config "%STRATA_DIST%\\config\\{label}.json" --port {port} %*'
+    return [f'"%PY%" {server}']
+
+
+def dist_env_lines() -> list[str]:
+    return [
+        "@echo off",
+        'set "STRATA_DIST=%~dp0.."',
+        'for %%I in ("%STRATA_DIST%") do set "STRATA_DIST=%%~fI"',
+        'set "STRATA_PORTABLE_ROOT=%STRATA_DIST%"',
+        'set "STRATA_HOME=%STRATA_DIST%"',
+        'set "PYTHONUTF8=1"',
+        'set "PYTHONNOUSERSITE=1"',
+        'set "VIRTUAL_ENV=%STRATA_DIST%\\.venv"',
+        'set "PYTHONPATH=%STRATA_DIST%;%STRATA_DIST%\\tools"',
+        'set "PATH=%STRATA_DIST%\\.venv\\Scripts;%PATH%"',
+        'set "STRATA_SETTINGS_FILE=%STRATA_DIST%\\config\\settings.json"',
+        'set "STRATA_DATA_DIR=%STRATA_DIST%\\data"',
+        'set "STRATA_COMPONENTS_DIR=%STRATA_DIST%\\components"',
+        'set "STRATA_INSTALL_DIR=%STRATA_DIST%\\install"',
+        'set "STRATA_RUNTIME_DIR=%STRATA_DIST%\\state\\runtime"',
+        'set "STRATA_PROFILE_DIR=%STRATA_DIST%\\config\\profiles"',
+        'set "STRATA_PRESET_DIR=%STRATA_DIST%\\config\\presets"',
+        'set "STRATA_LAUNCH_PRESET_DIR=%STRATA_DIST%\\config\\launch-presets"',
+        'set "STRATA_CONNECTION_DIR=%STRATA_DIST%\\config\\connections"',
+        'set "STRATA_TUNE_DIR=%STRATA_DIST%\\state\\tuning"',
+        'set "STRATA_TIMESKIP_DIR=%STRATA_DIST%\\state\\time-skip"',
+        'set "PIP_CACHE_DIR=%STRATA_DIST%\\cache\\pip"',
+        'mkdir "%STRATA_DIST%\\config" 2>nul',
+        'mkdir "%STRATA_DIST%\\state" 2>nul',
+        'mkdir "%STRATA_DIST%\\cache\\pip" 2>nul',
+        'mkdir "%STRATA_DIST%\\tmp" 2>nul',
+        'set "TEMP=%STRATA_DIST%\\tmp"',
+        'set "TMP=%STRATA_DIST%\\tmp"',
+        'set "PATH=%STRATA_DIST%\\engines\\vision;%PATH%"',
+        "goto :eof",
+    ]
+
+
+def start_wants_pictures(profile: dict) -> bool:
+    core = str(profile.get("core") or "")
+    try:
+        usable = can_use_mmproj(core)
+    except KeyError:
+        return False
+    mmproj = str(profile.get("mmproj") or "").strip()
+    vision = str(profile.get("vision") or "off")
+    return usable and bool(mmproj) and vision in ("gpu", "cpu")
+
+
+def ensure_start_vision_bat(dist: Path, profile: dict) -> Path | None:
+    """Write BUILD-vision.bat when a start profile needs the picture reader and it is missing."""
+    if not start_wants_pictures(profile):
+        return None
+    problems = check_core(dist, profile)
+    if not any("BUILD-vision.bat" in line for line in problems):
+        return None
+    return write_build_bat("vision", {"cuda_arch": profile.get("cuda_arch") or "75"})
+
+
+def write_start_files(dist: Path, profile: dict) -> dict:
+    spec = engine(profile["core"])
+    if not spec["start_fields"]:
+        raise RuntimeError(f"{profile['core']} is a support core, not a model engine")
+    dist = Path(dist)
+    dist.mkdir(parents=True, exist_ok=True)
+    adopt_legacy_engines(dist)
+    label = slug(profile.get("label") or Path(profile["model"]).stem)
+    model = resolve_model(Path(profile["model"]))
+    mmproj_text = str(profile.get("mmproj") or "").strip()
+    mmproj = find_mmproj(model, mmproj_text) if mmproj_text else None
+    template = find_chat_template(model, profile.get("chat_template") or None)
+    context = parse_context(profile.get("context") or "32k")
+    port = parse_port(profile.get("port") or default_port())
+    vision = str(profile.get("vision") or "off")
+    if mmproj is None:
+        vision = "off"
+    start_profile = {**profile, "label": label, "vision": vision, "mmproj": str(mmproj) if mmproj else ""}
+    ensure_start_vision_bat(dist, start_profile)
+    problems = check_core(dist, start_profile)
+    if problems:
+        raise RuntimeError("\n".join(problems))
+
+    ensure_runtime(dist)
+    tok_home = dist / "tokenizer" / label
+    tokenizer = extract_tokenizer(model, tok_home)
+    if template:
+        shutil.copy2(template, tokenizer / "chat_template.jinja")
+
+    exe_rel = f"engines/{profile['core']}/{spec['exe']}"
+    args: list[str]
+    cfg: dict
+    engine_args: list[str]
+    if spec["qwen4"] and model.suffix.lower() == ".gguf":
+        prepared = prepare_qwen4(model, dist, label, str(profile.get("mtp") or "auto"))
+        terminal = checkout_root() / "terminal"
+        if str(terminal) not in sys.path:
+            sys.path.insert(0, str(terminal))
+        from strata_control import qwen4_family
+
+        def qwen4_args(mtp_rt):
+            raw = qwen4_family.gguf_engine_args(
+                prepared["trunk"],
+                prepared["ple"],
+                pack=prepared["pack"],
+                profile=prepared["profile"],
+                mtp_rt=mtp_rt,
+                vision=mmproj if vision != "off" else None,
+                ctx=context,
+                kv=profile.get("kv") or "int8",
+                backend="cuda",
+            )
+            return [rel_if_inside(Path(a), dist) if Path(a).is_absolute() else a for a in raw]
+
+        args = qwen4_args(None)
+        engine_args = qwen4_args(prepared["mtp_rt"])
+        cfg = {
+            "exe": exe_rel,
+            "args": args,
+            "cwd": ".",
+            "tokenizer": f"tokenizer/{label}/tokenizer",
+            "model_name": label,
+            "arch": "qwen4exp_q4_lite",
+            "log": f"state/{label}.log",
+            "port": port,
+            **qwen4_family.effort_keys(profile.get("effort") or "low"),
+        }
+        if prepared["mtp_rt"] is not None:
+            cfg["qwen4_mtp"] = rel_if_inside(prepared["mtp_rt"], dist)
+            cfg["qwen4_mtp_mode"] = "on" if profile.get("mtp") == "on" else "auto"
+            cfg["qwen4_mtp_spec"] = qwen4_family.GGUF_SPEC_DEFAULT_K
+    else:
+        args = ["--native", str(model), "--max-context", str(context), "--prefill", "auto"]
+        if profile.get("kv"):
+            args += ["--kv", str(profile["kv"])]
+        if vision != "off":
+            args.append("--vision")
+        engine_args = list(args)
+        cfg = {
+            "exe": exe_rel,
+            "args": args,
+            "cwd": ".",
+            "tokenizer": f"tokenizer/{label}/tokenizer",
+            "model_name": label,
+            "log": f"state/{label}.log",
+            "port": port,
+        }
+
+    if vision != "off" and mmproj is not None:
+        cfg["vision"] = {
+            "exe": "engines/vision/strata-vision.exe",
+            "mmproj": str(mmproj),
+            "model": str(model),
+            "gpu": vision == "gpu",
+        }
+
+    cfg_path = dist / "config" / f"{label}.json"
+    cfg_path.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
+    env_bat = dist / "release" / "ENV.bat"
+    write_bat(env_bat, dist_env_lines())
+    start = dist / "release" / f"START-{label}.bat"
+    engine_bat = dist / "release" / f"START-{label}-ENGINE.bat"
+    offline = dist / "release" / f"START-{label}-OFFLINE.bat"
+    write_bat(
+        start,
+        [
+            "@echo off",
+            "setlocal",
+            'cd /d "%~dp0"',
+            'call "%~dp0ENV.bat"',
+            'cd /d "%STRATA_DIST%"',
+            f'if not exist "%STRATA_DIST%\\{exe_rel.replace("/", "\\")}" (',
+            f"  echo engine is missing: {exe_rel}",
+            "  exit /b 1",
+            ")",
+            *python_find_lines(),
+            *python_server_lines(label, port),
+            "exit /b %errorlevel%",
+        ],
+    )
+    write_bat(
+        engine_bat,
+        [
+            "@echo off",
+            "setlocal",
+            'cd /d "%~dp0"',
+            'call "%~dp0ENV.bat"',
+            'cd /d "%STRATA_DIST%"',
+            f'"%STRATA_DIST%\\{exe_rel.replace("/", "\\")}" --serve {engine_arg_line(engine_args)} %*',
+            "exit /b %errorlevel%",
+        ],
+    )
+    write_bat(
+        offline,
+        [
+            "@echo off",
+            "setlocal",
+            'set "STRATA_NO_ACQUIRE=1"',
+            'set "STRATA_NO_AUTO_UPDATE=1"',
+            'set "STRATA_UPDATE_CHECK=0"',
+            'set "STRATA_FEED_MODELS=0"',
+            f'call "%~dp0START-{label}.bat" %*',
+            "exit /b %errorlevel%",
+        ],
+    )
+    save_profile("start", label, {**profile, "label": label, "model": str(model)})
+    return {"config": cfg_path, "start": start, "engine": engine_bat, "offline": offline, "label": label}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Generate portable compile and start files.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    build = sub.add_parser("build-bat")
+    build.add_argument("--core", required=True)
+    build.add_argument("--arch", default="75")
+    build.add_argument("--with-vision", action="store_true")
+    stage = sub.add_parser("stage")
+    stage.add_argument("--core", required=True)
+    stage.add_argument("--arch", default="75")
+    start = sub.add_parser("start")
+    start.add_argument("--profile", required=True)
+    ns = parser.parse_args(argv)
+    try:
+        if ns.cmd == "build-bat":
+            values = {"cuda_arch": ns.arch}
+            if ns.with_vision:
+                values["with_vision"] = "ON"
+            path = write_build_bat(ns.core, values)
+            print(path)
+            return 0
+        if ns.cmd == "stage":
+            print(stage_core(ns.core, ns.arch))
+            return 0
+        profile = json.loads(Path(ns.profile).read_text(encoding="utf-8"))
+        written = write_start_files(ready_dist(), profile)
+        for key, value in written.items():
+            print(f"{key}: {value}")
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        print(exc, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    raise SystemExit(main())
