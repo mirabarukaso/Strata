@@ -154,7 +154,7 @@ and click a picture or file to preview it. Edit a user message in its bubble. Th
 visible in history. Chat renders markdown tables and formulas. Click the model name to change
 Chat and Sampling values; leaving that panel saves them. Temperature, Top P, and Top K default
 to 1, 0.95, and 20. Other Setting fields use the model default when empty. Chat font size is on the Chat page. Chat history stays in `<output>\chats`
-and is shared by every model. Chat shows a context ring and live tok/s. Each model's Setting page holds load,
+and is shared by every model. A live reply stays in memory and is written to disk about once a second, then again when the reply ends. Chat shows a context ring and live tok/s. Each model's Setting page holds load,
 Chat, and Sampling. Settings lists Environment, Display, Tools, Skills, and About. About shows
 page version 1.0.0 and links to this repo. External clients use `http://127.0.0.1:<port>/inference/v1`. Those calls use the request fields only. API requests and replies use UTF-8. `/props` names the loaded model in `model`. The API page can require a key for those clients. The official
 chat page is not used. Load output stays in the `START.bat` window.

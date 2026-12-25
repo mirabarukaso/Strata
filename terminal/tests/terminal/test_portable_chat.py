@@ -65,6 +65,21 @@ class PortableChatStore(unittest.TestCase):
             self.assertTrue((root / "chats" / f"{chat['id']}.json").is_file())
             self.assertFalse((root / "models" / "alpha" / "chats").exists())
 
+    def test_chat_stays_in_ram_until_flush(self):
+        with tempfile.TemporaryDirectory() as raw:
+            store = portable_store.Store(Path(raw))
+            store.chat_flush_s = 60
+            chat = store.new_chat("alpha")
+            path = Path(raw) / "chats" / f"{chat['id']}.json"
+            chat["title"] = "held in ram"
+            store.save_chat(chat, flush=False)
+            self.assertEqual(store.load_chat(chat["id"])["title"], "held in ram")
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["title"], "New chat")
+            listed = store.list_chats()
+            self.assertEqual(listed[0]["title"], "held in ram")
+            store.flush_chat(chat["id"])
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["title"], "held in ram")
+
     def test_paths_cannot_leave_the_output_folder(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw) / "out"

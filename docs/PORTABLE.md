@@ -137,7 +137,8 @@ The CMake flags for the chosen core are added by the generator. You do not type 
    Click the loaded model name to change Chat and Sampling values; leaving the panel saves them.
    Temperature, Top P, and Top K default to 1, 0.95, and 20. Other Chat, Sampling, and Load
    fields use the model default when left empty. Chat history stays in `<output>\chats`
-   and is shared across models. Chat shows a context ring and live tok/s. A model that has Chat decode
+   and is shared across models. While a reply streams, the live chat stays in memory and
+   is written to disk about once a second, then again when the reply ends. Chat shows a context ring and live tok/s. A model that has Chat decode
    stats shows its average tok/s left of Loading or Loaded. Each model's Setting page changes
    load options, mmproj, context, Chat, and Sampling. Settings uses Environment, Display, Tools,
    Skills, and About. About shows page version 1.0.0 and links to the GitHub repo and the
