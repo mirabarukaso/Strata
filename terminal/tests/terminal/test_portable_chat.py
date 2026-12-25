@@ -205,6 +205,32 @@ class PortableChatStore(unittest.TestCase):
             self.assertNotIn("reasoning_effort", api_body)
             self.assertNotIn("system_prompt", api_body)
 
+    def test_chat_turn_sends_files_before_text(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / "models" / "alpha").mkdir(parents=True)
+            (root / "models" / "alpha" / "config.json").write_text("{}", encoding="utf-8")
+            runtime = portable_host.Runtime(root)
+            runtime.store.save_defaults("alpha", {"system_prompt": "rules first"})
+            note = runtime.store.save_attachment("note.txt", b"FILE_BODY")
+            chat = runtime.store.new_chat("alpha")
+            user = runtime.store.add_node(
+                chat,
+                role="user",
+                content="ask after the file",
+                parent=None,
+                model="alpha",
+                extra={"attachments": [note]},
+            )
+            runtime.store.add_node(chat, role="assistant", content="", parent=user["id"], model="alpha")
+            body = runtime.apply_defaults({"messages": runtime.messages_for(chat)[:-1]}, "alpha")
+            self.assertEqual(body["messages"][0], {"role": "system", "content": "rules first"})
+            parts = body["messages"][1]["content"]
+            self.assertEqual(parts[0]["text"], "note.txt:\nFILE_BODY")
+            self.assertEqual(parts[1]["text"], "ask after the file")
+            script = (PROFILE / "web" / "app.js").read_text(encoding="utf-8")
+            self.assertIn('${atts ? `<div class="msg-atts">${atts}</div>` : ""}${body}', script)
+
     def test_inference_routes_and_model_list(self):
         self.assertEqual(portable_host.inference_target("/inference/v1/chat/completions"), "/v1/chat/completions")
         self.assertEqual(portable_host.inference_target("/inference/props"), "/props")

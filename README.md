@@ -149,7 +149,7 @@ If you later move the GGUF or mmproj, edit the paths in `<output>\models\<label>
 `<output>\START.bat` starts the portable host on `127.0.0.1` and opens the page. It does not load
 a model. Models lists the generated models in that output folder. Load starts that model's
 `config.json` and `chat-defaults.json`. Stop unloads it. Chat shows the loaded model and cannot
-switch it. Replies stream in. Drop files on Chat to attach them, remove a pending attachment,
+switch it. Replies stream in. Drop files on Chat to attach them. A turn sends the system prompt, then that turn's files, then that turn's text. Remove a pending attachment,
 and click a picture or file to preview it. Edit a user message in its bubble. Thinking stays collapsed until opened. Sent pictures and files stay
 visible in history. Chat renders markdown tables and formulas. Click the model name to change
 Chat and Sampling values; leaving that panel saves them. Temperature, Top P, and Top K default
