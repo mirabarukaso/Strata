@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from catalog import START_CHOICES, compile_defaults, engine, engine_ids, start_defaults  # noqa: E402
+from catalog import compile_defaults, engine, engine_ids, launch_of, start_choices, start_defaults  # noqa: E402
 from check import check_core, choose_start_core, load_stamp  # noqa: E402
 from config_log import begin_log, log, log_exception  # noqa: E402
 from generate import ensure_start_vision_bat, ready_dist, save_profile, write_build_bat, write_start_files  # noqa: E402
@@ -254,10 +254,17 @@ class ProfileApp(tk.Tk):
                 defaults[key] = value
         if cuda_arch:
             defaults["cuda_arch"] = cuda_arch
+        launch = launch_of(core)
         summary = spec.get("summary") or spec["title"]
         ttk.Label(self.start_fields, text=summary, wraplength=780, justify="left").grid(
             row=0, column=0, columnspan=3, sticky="w", pady=4
         )
+        ttk.Label(
+            self.start_fields,
+            text=f"Launcher: {launch['program']}  ({launch['exe']})",
+            wraplength=780,
+            justify="left",
+        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 6))
         labels = {
             "model": "Model path",
             "label": "Custom label",
@@ -270,25 +277,36 @@ class ProfileApp(tk.Tk):
             "mtp": "MTP",
             "cuda_arch": "Compiled CUDA arch",
         }
+        kv_help = "Key/value cache format for this launcher."
+        if launch["kv_choices"]:
+            kv_help = "This launcher takes: " + ", ".join(item or "default" for item in launch["kv_choices"]) + "."
+        picture_help = "Optional. Leave empty for text-only start. Set the path to enable pictures. A set mmproj also writes START-TEXT bats that keep the same settings and skip mmproj."
+        if launch["vision_style"] == "reader":
+            picture_help = "Optional. Pictures use strata-vision with this mmproj. Leave empty for text-only start."
+        elif launch["vision_style"] == "mmproj":
+            picture_help = "Optional. This launcher reads pictures itself with --mmproj. Leave empty for text-only start."
+        elif launch["vision_style"] == "file":
+            picture_help = "Optional. This launcher takes the picture file as --vision FILE. Leave empty for text-only start."
         start_help = {
             "cuda_arch": "Must match the CUDA architecture this core was compiled for.",
-            "context": "32k is 32768 tokens. 128k is 131072 tokens. 1K is 1024.",
-            "kv": "Key/value cache format. int8 is the usual default.",
+            "context": "32k is 32768 tokens. 256k is 262144 tokens. 1M is 1048576 tokens. 1K is 1024.",
+            "kv": kv_help,
             "effort": "Qwen4 thinking effort. low is the usual start.",
             "model": "A folder, a single GGUF, or any shard of a split GGUF. Start generation finds the other shards. For Qwen4 it writes the shard that holds the PLE table.",
-            "mmproj": "Optional. Leave empty for text-only start. Set the path to enable pictures. A set mmproj also writes START-TEXT bats that keep the same settings and skip mmproj.",
+            "mmproj": picture_help,
             "vision": "Used only when an mmproj path is set. off, or no mmproj, starts in text-only mode.",
             "mtp": "auto lets the engine decide. on asks for the draft layer. off leaves it out.",
         }
-        row = 1
+        choices = start_choices(core)
+        row = 2
         for key in ("cuda_arch",) + tuple(spec["start_fields"]):
             if key == "port" or key not in labels:
                 continue
             ttk.Label(self.start_fields, text=labels[key]).grid(row=row, column=0, sticky="w", pady=3)
             var = tk.StringVar(value=str(defaults.get(key, "")))
             self.start_vars[key] = var
-            if key in START_CHOICES:
-                widget = ttk.Combobox(self.start_fields, textvariable=var, values=START_CHOICES[key], state="readonly")
+            if key in choices:
+                widget = ttk.Combobox(self.start_fields, textvariable=var, values=choices[key], state="readonly")
                 widget.grid(row=row, column=1, sticky="ew", pady=3)
             else:
                 widget = ttk.Entry(self.start_fields, textvariable=var)

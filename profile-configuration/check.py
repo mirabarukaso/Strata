@@ -10,7 +10,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from catalog import can_use_mmproj, engine, startable_ids  # noqa: E402
+from catalog import engine, startable_ids, uses_picture_reader  # noqa: E402
 
 ARCH_CORES = {
     "hy_v4_flash": "hy4",
@@ -190,7 +190,7 @@ def check_core(dist: Path, profile: dict) -> list[str]:
         )
     vision = str(profile.get("vision") or "off")
     mmproj = str(profile.get("mmproj") or "").strip()
-    if vision in ("gpu", "cpu") and can_use_mmproj(core) and mmproj:
+    if vision in ("gpu", "cpu") and uses_picture_reader(core) and mmproj:
         reader = dist / "engines" / "vision" / "strata-vision.exe"
         if not reader.is_file():
             problems.append("picture reader is missing. Run BUILD-vision.bat.")

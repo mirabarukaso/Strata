@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from catalog import can_use_mmproj, compile_defaults, engine, start_defaults, wants_vision_compile  # noqa: E402
+from catalog import compile_defaults, engine, launch_of, start_defaults, uses_picture_reader, wants_vision_compile  # noqa: E402
 from check import check_core  # noqa: E402
 from settings import default_port, output_dir, parse_port, validate_output_dir  # noqa: E402
 
@@ -78,7 +78,7 @@ def parse_context(text) -> int:
     raw = str(text).strip().lower().replace(" ", "").replace("_", "").replace(",", "")
     match = re.fullmatch(r"(\d+(?:\.\d+)?)(k|m)?", raw)
     if not match:
-        raise ValueError(f"{text!r} is not a context size. Use 32k, 64k, 128k or a token count.")
+        raise ValueError(f"{text!r} is not a context size. Use 32k, 256k, 1M or a token count.")
     value = float(match.group(1)) * {"k": 1024, "m": 1024 * 1024, None: 1}[match.group(2)]
     tokens = int(round(value))
     if tokens < 1024:
@@ -469,6 +469,15 @@ def resolve_model(path: Path) -> Path:
     raise FileNotFoundError(f"model path not found: {path}")
 
 
+def find_beside(model: Path, names: tuple[str, ...] | list[str]) -> Path | None:
+    folder = Path(model).parent
+    for name in names:
+        path = folder / name
+        if path.is_file():
+            return path.resolve()
+    return None
+
+
 def find_mmproj(model: Path, explicit: str | None) -> Path | None:
     if explicit:
         path = Path(explicit).expanduser().resolve()
@@ -570,11 +579,14 @@ def prepare_qwen4(model: Path, dist: Path, label: str, mtp: str, ple: Path | Non
         _run([sys.executable, str(packer), "--gguf", str(trunk), "--out", str(pack), "--compat-bf16"])
     qwen4_family.ensure_gguf_profile(profile, backend="cuda")
     mtp_rt = None
+    runtime = prep / "mtp-rt"
     if mtp != "off":
-        mtp_rt = prep / "mtp-rt"
+        mtp_rt = runtime
         if not (mtp_rt / "dense.bin").is_file():
             tool = terminal / "tools" / "qwen4_mtp_rt.py"
             _run([sys.executable, str(tool), "--gguf", str(model), "--out", str(mtp_rt), "--experts", "native"])
+    elif (runtime / "dense.bin").is_file():
+        mtp_rt = runtime
     return {"trunk": trunk, "ple": Path(ple) if ple is not None else model, "pack": pack, "profile": profile, "mtp_rt": mtp_rt}
 
 
@@ -647,7 +659,7 @@ def dist_env_lines() -> list[str]:
 def start_wants_pictures(profile: dict) -> bool:
     core = str(profile.get("core") or "")
     try:
-        usable = can_use_mmproj(core)
+        usable = uses_picture_reader(core)
     except KeyError:
         return False
     mmproj = str(profile.get("mmproj") or "").strip()
@@ -696,6 +708,84 @@ def write_model_bats(
     return {"start": start, "engine": engine_bat, "offline": offline}
 
 
+def core_engine_args(
+    *,
+    core: str,
+    profile: dict,
+    model: Path,
+    context: int,
+    vision: str,
+    mmproj: Path | None,
+) -> list[str]:
+    launch = launch_of(core)
+    args = [launch["model_flag"], str(model), launch["context_flag"], str(context)]
+    args += [str(item) for item in launch["extra_args"]]
+    kv = str(profile.get("kv") or launch["default_kv"] or "").strip()
+    if kv and launch["kv_choices"]:
+        args += ["--kv", kv]
+    pictures = vision != "off" and mmproj is not None
+    style = launch["vision_style"]
+    if core == "hy4":
+        engram = find_beside(model, ("Hy4-Flash-Engram-Q8.strata",))
+        if engram is None:
+            raise FileNotFoundError(
+                f"Hy4-Flash needs Hy4-Flash-Engram-Q8.strata beside {model.name}."
+            )
+        args[2:2] = ["--engram", str(engram)]
+    if core == "dsv41":
+        engram = find_beside(
+            model,
+            (
+                "DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf",
+                "DeepSeek-V4.1-Flash-1214-Engram-Q8_0.gguf",
+            ),
+        )
+        if engram is not None:
+            args += ["--engram", str(engram)]
+        dspark = find_beside(
+            model,
+            (
+                "dspark-DeepSeek-V4.1-Flash-1214-MXFP4.gguf",
+                "dspark.gguf",
+                "dspark-DeepSeek-V4.1-Flash-1214.gguf",
+                "dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf",
+            ),
+        )
+        if dspark is not None:
+            args += ["--dspark-gguf", str(dspark)]
+    if core == "glimmer":
+        draft = find_beside(
+            model,
+            (
+                "dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf",
+                "dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+            ),
+        )
+        if draft is not None:
+            args += ["--draft", str(draft)]
+    if core == "nemochonk":
+        mtp = str(profile.get("mtp") or "off")
+        mtp_file = next((path for path in sorted(model.parent.glob("mtp*.gguf")) if path.is_file()), None)
+        use_mtp = mtp == "on" or (mtp == "auto" and mtp_file is not None)
+        args += ["--mtp", "1" if use_mtp else "0"]
+        if use_mtp and mtp_file is not None:
+            args += ["--mtp-gguf", str(mtp_file.resolve())]
+    if pictures:
+        if style == "reader":
+            args.append("--vision")
+        elif style == "mmproj":
+            args += ["--mmproj", str(mmproj)]
+            if core in ("glimmer", "dsv41"):
+                args += ["--vision-mode", "cpu" if vision == "cpu" else "gpu"]
+        elif style == "file":
+            args += ["--vision", str(mmproj)]
+            if vision in ("gpu", "cpu") and core in ("inkling", "ling32"):
+                args += ["--vision-reader" if core == "inkling" else "--vision-device", vision]
+    elif core == "dsv41":
+        args += ["--vision", "off"]
+    return args
+
+
 def build_start_config(
     *,
     spec: dict,
@@ -709,6 +799,8 @@ def build_start_config(
     mmproj: Path | None,
     prepared: dict | None,
 ) -> tuple[dict, list[str]]:
+    core = str(profile.get("core") or "")
+    launch = launch_of(core) if core else {}
     exe_rel = f"engines/{profile['core']}/{spec['exe']}"
     tok_rel = f"models/{label}/tokenizer"
     log_name = "state-text.log" if vision == "off" or mmproj is None else "state.log"
@@ -746,10 +838,13 @@ def build_start_config(
             **qwen4_family.effort_keys(profile.get("effort") or "low"),
         }
         if prepared["mtp_rt"] is not None:
+            mtp_mode = str(profile.get("mtp") or "auto")
+            if mtp_mode not in ("off", "auto", "on"):
+                mtp_mode = "auto"
             cfg["qwen4_mtp"] = rel_if_inside(prepared["mtp_rt"], dist)
-            cfg["qwen4_mtp_mode"] = "on" if profile.get("mtp") == "on" else "auto"
+            cfg["qwen4_mtp_mode"] = mtp_mode
             cfg["qwen4_mtp_spec"] = qwen4_family.GGUF_SPEC_DEFAULT_K
-    else:
+    elif core == "flash-next" or not core:
         args = ["--native", str(model), "--max-context", str(context), "--prefill", "auto"]
         if profile.get("kv"):
             args += ["--kv", str(profile["kv"])]
@@ -765,13 +860,49 @@ def build_start_config(
             "log": f"models/{label}/{log_name}",
             "port": port,
         }
-    if vision != "off" and mmproj is not None:
+    else:
+        args = core_engine_args(
+            core=core,
+            profile=profile,
+            model=model,
+            context=context,
+            vision=vision,
+            mmproj=mmproj,
+        )
+        engine_args = list(args)
+        cfg = {
+            "exe": exe_rel,
+            "args": args,
+            "cwd": ".",
+            "tokenizer": tok_rel,
+            "model_name": label,
+            "log": f"models/{label}/{log_name}",
+            "port": port,
+        }
+        if launch.get("arch"):
+            cfg["arch"] = launch["arch"]
+    cfg["portable_core"] = core
+    cfg["portable_program"] = spec["program"]
+    if vision != "off" and mmproj is not None and uses_picture_reader(core or "flash-next"):
         cfg["vision"] = {
             "exe": "engines/vision/strata-vision.exe",
             "mmproj": str(mmproj),
             "model": str(model),
             "gpu": vision == "gpu",
         }
+    elif vision != "off" and mmproj is not None and launch.get("vision_style") == "mmproj":
+        key = {
+            "glimmer": "glimmer_mmproj",
+            "dsv41": "dsv41_mmproj",
+        }.get(core)
+        if key:
+            cfg[key] = str(mmproj)
+        device_key = {
+            "glimmer": "glimmer_vision_device",
+            "dsv41": "dsv41_vision_device",
+        }.get(core)
+        if device_key:
+            cfg[device_key] = "cpu" if vision == "cpu" else "gpu"
     return cfg, engine_args
 
 
@@ -849,7 +980,7 @@ def write_start_files(dist: Path, profile: dict) -> dict:
     mmproj_text = str(profile.get("mmproj") or "").strip()
     mmproj = find_mmproj(model, mmproj_text) if mmproj_text else None
     template = find_chat_template(model, profile.get("chat_template") or None)
-    context = parse_context(profile.get("context") or "32k")
+    context = parse_context(profile.get("context") or spec.get("default_context") or "32k")
     port = parse_port(profile.get("port") or default_port())
     vision = str(profile.get("vision") or "off")
     if mmproj is None:

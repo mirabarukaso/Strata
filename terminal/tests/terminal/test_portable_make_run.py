@@ -104,7 +104,24 @@ class PortableProfiles(unittest.TestCase):
         self.assertEqual(defaults["with_vision"], "OFF")
         self.assertTrue(catalog.can_use_mmproj("q4-lite"))
         self.assertTrue(any(field["key"] == "with_vision" for field in catalog.engine("q4-lite")["compile_fields"]))
+        self.assertTrue(any(field["key"] == "with_vision" for field in catalog.engine("flash-next")["compile_fields"]))
+        self.assertFalse(any(field["key"] == "with_vision" for field in catalog.engine("glimmer")["compile_fields"]))
+        self.assertFalse(any(field["key"] == "with_vision" for field in catalog.engine("nemochonk")["compile_fields"]))
         self.assertFalse(any(field["key"] == "with_vision" for field in catalog.engine("vision")["compile_fields"]))
+        self.assertEqual(catalog.engine("glimmer")["program"], "strata-glimmer")
+        self.assertEqual(catalog.engine("nemochonk")["program"], "strata-nemochonk")
+        self.assertEqual(catalog.engine("flash-next")["program"], "strata")
+        self.assertIn("q8_0", catalog.start_choices("glimmer")["kv"])
+        self.assertNotIn("int8", catalog.start_choices("glimmer")["kv"])
+        self.assertIn("bf16", catalog.start_choices("nemochonk")["kv"])
+        self.assertEqual(catalog.launch_of("glimmer")["model_flag"], "--model")
+        self.assertEqual(catalog.launch_of("nemochonk")["context_flag"], "--ctx")
+        self.assertEqual(catalog.launch_of("flash-next")["vision_style"], "reader")
+        self.assertIn("kv", catalog.engine("glimmer")["start_fields"])
+        self.assertIn("kv", catalog.engine("nemochonk")["start_fields"])
+        self.assertIn("mtp", catalog.engine("nemochonk")["start_fields"])
+        self.assertEqual(catalog.engine("hy4")["arch"], "hy4flash")
+        self.assertEqual(catalog.engine("inkling")["arch"], "inkling2_loop")
         self.assertIn("Qwen4-35B-A3B", catalog.engine("q4-lite")["summary"])
         self.assertIn("122B-A10B", catalog.engine("q4-mid")["summary"])
         self.assertIn("64 layers", catalog.engine("q4-deep")["summary"])
@@ -113,6 +130,8 @@ class PortableProfiles(unittest.TestCase):
             self.assertTrue(field.get("help"), field["key"])
         self.assertEqual(generate.parse_context("128k"), 131072)
         self.assertEqual(generate.parse_context("32k"), 32768)
+        self.assertEqual(generate.parse_context("256K"), 262144)
+        self.assertEqual(generate.parse_context("1M"), 1048576)
         self.assertEqual(settings.parse_port("18080"), 18080)
         with self.assertRaises(ValueError):
             settings.parse_port("nope")
@@ -397,6 +416,7 @@ class PortableProfiles(unittest.TestCase):
             self.assertNotIn("--serve", cfg["args"])
             self.assertIn("--ple-gguf", cfg["args"])
             self.assertIn("qwen4_mtp", cfg)
+            self.assertEqual(cfg["qwen4_mtp_mode"], "auto")
             self.assertEqual(written["start"].parent, home)
             start = written["start"].read_text(encoding="utf-8")
             engine = written["engine"].read_text(encoding="utf-8")
@@ -575,6 +595,89 @@ class PortableProfiles(unittest.TestCase):
                 generate.adopt_legacy_engines(output)
             self.assertTrue((output / "engines" / "q4-lite" / "strata.exe").is_file())
             self.assertTrue((output / "engines" / "q4-lite" / "BUILD.json").is_file())
+
+    def test_shape_engines_write_their_own_launch_flags(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            dist = root / "dist"
+            model = root / "models" / "demo.gguf"
+            mmproj = root / "models" / "mmproj-demo.gguf"
+            model.parent.mkdir()
+            model.write_bytes(b"gguf")
+            mmproj.write_bytes(b"mmproj")
+
+            def fake_extract(model_path, dest):
+                tok = Path(dest) / "tokenizer"
+                tok.mkdir(parents=True, exist_ok=True)
+                (tok / "vocab.json").write_text("{}", encoding="utf-8")
+                return tok
+
+            def fake_runtime(dist_path):
+                Path(dist_path).mkdir(parents=True, exist_ok=True)
+                for name in ("serve", "release", "config", "tokenizer", "state"):
+                    (Path(dist_path) / name).mkdir(exist_ok=True)
+                (Path(dist_path) / "serve" / "server.py").write_text("# serve\n", encoding="utf-8")
+
+            cases = (
+                (
+                    "glimmer",
+                    {
+                        "args": ["--model", str(model.resolve()), "--ctx", "131072", "--parallel", "1", "--kv", "auto", "--mmproj", str(mmproj.resolve()), "--vision-mode", "gpu"],
+                        "forbidden": ["--native", "--prefill", "--vision"],
+                    },
+                ),
+                (
+                    "nemochonk",
+                    {
+                        "args": ["--model", str(model.resolve()), "--ctx", "131072", "--gpus", "1", "--gpu-ids", "0", "--promote", "3", "--mtp", "0", "--mmproj", str(mmproj.resolve())],
+                        "forbidden": ["--native", "--prefill", "--vision"],
+                    },
+                ),
+                (
+                    "flash-next",
+                    {
+                        "args": ["--native", str(model.resolve()), "--max-context", "131072", "--prefill", "auto", "--kv", "int8", "--vision"],
+                        "forbidden": ["--model", "--ctx", "--mmproj"],
+                    },
+                ),
+            )
+            for core, expect in cases:
+                _plant_core(dist, core)
+                if core == "flash-next":
+                    _plant_core(dist, "vision")
+                profile = {
+                    **catalog.start_defaults(core),
+                    "model": str(model),
+                    "label": core,
+                    "context": "128k",
+                    "mmproj": str(mmproj),
+                    "vision": "gpu",
+                    "cuda_arch": "75",
+                }
+                with mock.patch.object(generate, "extract_tokenizer", side_effect=fake_extract), \
+                        mock.patch.object(generate, "ensure_runtime", side_effect=fake_runtime), \
+                        mock.patch.object(generate, "save_profile"):
+                    generate.write_start_files(dist, profile)
+                cfg = json.loads((dist / "models" / core / "config.json").read_text(encoding="utf-8"))
+                self.assertEqual(cfg["exe"], f"engines/{core}/{catalog.engine(core)['exe']}")
+                self.assertEqual(cfg["portable_program"], catalog.engine(core)["program"])
+                for item in expect["args"]:
+                    self.assertIn(item, cfg["args"], core)
+                for item in expect["forbidden"]:
+                    self.assertNotIn(item, cfg["args"], core)
+                start = (dist / "models" / core / "START.bat").read_text(encoding="utf-8")
+                self.assertIn(catalog.engine(core)["exe"], start)
+                self.assertNotIn("server.py", start)
+                if core == "flash-next":
+                    self.assertEqual(cfg["vision"]["exe"], "engines/vision/strata-vision.exe")
+                else:
+                    self.assertNotIn("vision", cfg)
+                    self.assertEqual(cfg["arch"], catalog.engine(core)["arch"])
+                    if core == "glimmer":
+                        self.assertEqual(cfg["glimmer_mmproj"], str(mmproj.resolve()))
+                    self.assertNotIn("nemochonk_vision", cfg)
+                    problems = check.check_core(dist, {**profile, "core": core})
+                    self.assertFalse(any("BUILD-vision.bat" in line for line in problems), problems)
 
 
 if __name__ == "__main__":

@@ -95,6 +95,7 @@ function showPage(page) {
 function formatContext(value) {
   const n = Number(value);
   if (!n && n !== 0) return "";
+  if (n >= 1024 * 1024 && n % (1024 * 1024) === 0) return (n / (1024 * 1024)) + "M";
   if (n >= 1024) return (n / 1024).toFixed(n % 1024 ? 1 : 0) + "K";
   return String(n);
 }
@@ -250,7 +251,7 @@ function renderModelsPage() {
     loaded: state.loaded,
     loading: state.loading,
     error: state.loadError,
-    models: state.models.map((item) => [item.label, item.decode_tok_s, item.loaded, item.context, item.vision]),
+    models: state.models.map((item) => [item.label, item.decode_tok_s, item.loaded, item.context, item.vision, item.program, item.launcher]),
   });
   if (key === state.modelsKey) return;
   state.modelsKey = key;
@@ -281,7 +282,7 @@ function renderModelsPage() {
       return `<div class="model-row">
         <div>
           <div class="model-name">${escapeText(item.name)}</div>
-          <div class="model-file">${escapeText(item.file)}${ctx ? " · " + ctx : ""}${item.vision ? " · vision" : ""}</div>
+          <div class="model-file">${escapeText(item.file)}${ctx ? " · " + ctx : ""}${item.vision ? " · vision" : ""}${item.program ? " · " + escapeText(item.program) : ""}</div>
         </div>
         ${speedHtml}
         ${status}
@@ -776,6 +777,22 @@ async function send() {
   }
 }
 
+function fillKvChoices(load) {
+  const select = $("ms-kv");
+  const current = (load && load.kv) || "";
+  const choices = (load && load.kv_choices && load.kv_choices.length) ? load.kv_choices : ["", "int8", "fp16", "auto"];
+  select.innerHTML = choices
+    .map((item) => `<option value="${escapeText(item)}">${item ? escapeText(item) : "default"}</option>`)
+    .join("");
+  select.value = choices.includes(current) ? current : "";
+}
+
+function markLoadField(id, on) {
+  const field = $(id);
+  field.dataset.unavailable = on ? "0" : "1";
+  field.hidden = !on;
+}
+
 function fillModelSettings(defaults, load) {
   $("ms-system").value = defaults.system_prompt || "";
   $("ms-budget").value = defaults.reasoning_budget_tokens ?? "";
@@ -792,16 +809,30 @@ function fillModelSettings(defaults, load) {
   $("ms-max").value = defaults.max_output_tokens ?? "";
   $("ms-seed").value = sampling.seed ?? "";
   $("ms-stop").value = (sampling.stop || []).join("\n");
-  $("ms-context").value = (load && load.context) ?? "";
-  $("ms-kv").value = (load && load.kv) || "";
+  const fields = (load && load.fields) || ["context", "kv", "prefill", "mmproj", "vision", "mtp", "spec"];
+  $("ms-launcher").textContent = load && load.launcher
+    ? (load.program || "engine") + " · " + load.launcher
+    : "The engine program this model starts.";
+  markLoadField("ms-kv-field", fields.includes("kv"));
+  markLoadField("ms-prefill-field", fields.includes("prefill"));
+  markLoadField("ms-mmproj-field", fields.includes("mmproj"));
+  markLoadField("ms-mmproj-path-field", fields.includes("mmproj"));
+  markLoadField("ms-vision-field", fields.includes("vision"));
+  fillKvChoices(load);
+  $("ms-context").value = load && load.context ? formatContext(load.context) : "";
   $("ms-prefill").value = (load && load.prefill) || "";
   $("ms-mmproj-on").checked = Boolean(load && load.load_mmproj);
   $("ms-mmproj").value = (load && load.mmproj) || "";
   $("ms-vision").value = (load && load.vision) || "off";
-  $("ms-mtp-field").hidden = !(load && load.has_mtp);
-  $("ms-spec-field").hidden = !(load && load.has_mtp);
+  const showMtp = Boolean(load && (load.has_mtp || fields.includes("mtp")));
+  markLoadField("ms-mtp-field", showMtp);
+  markLoadField("ms-spec-field", showMtp && fields.includes("spec"));
   $("ms-mtp").value = (load && load.mtp) || "auto";
   $("ms-spec").value = (load && load.spec) ?? "";
+  const style = (load && load.vision_style) || "reader";
+  if (style === "mmproj") $("ms-mmproj-help").textContent = "This launcher reads pictures itself with the mmproj file.";
+  else if (style === "file") $("ms-mmproj-help").textContent = "This launcher takes the picture file as --vision.";
+  else $("ms-mmproj-help").textContent = "Pictures need strata-vision and an mmproj file.";
 }
 
 async function fillModelSettingsPage() {
@@ -809,6 +840,7 @@ async function fillModelSettingsPage() {
   const model = state.models.find((item) => item.label === label);
   $("model-settings-title").textContent = model ? model.name + " Setting" : "Setting";
   if (!label) return;
+  $("model-settings-note").textContent = "";
   const data = await api("/api/model-settings/" + label);
   fillModelSettings(data.chat || {}, data.load || {});
   showModelSettingsSection(state.modelSettingsSection);
@@ -846,7 +878,8 @@ function filterSection(navId, pageId, emptyId, section, query) {
     let any = false;
     block.querySelectorAll(".field").forEach((field) => {
       const hay = ((field.dataset.search || "") + " " + field.textContent).toLowerCase();
-      const ok = matchSection && (!query || hay.includes(query));
+      const available = field.dataset.unavailable !== "1";
+      const ok = matchSection && available && (!query || hay.includes(query));
       field.hidden = !ok;
       if (ok) any = true;
     });
@@ -973,6 +1006,7 @@ async function saveModelPage() {
       body: JSON.stringify({ chat: modelChatBody(), load: modelLoadBody() }),
     });
     fillModelSettings(data.chat || {}, data.load || {});
+    showModelSettingsSection(state.modelSettingsSection);
     $("model-settings-note").textContent = data.reloaded ? "Saved. The model reloaded with the new load settings." : "Saved.";
     await refresh();
     await refreshEffort();

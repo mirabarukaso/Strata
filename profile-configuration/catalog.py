@@ -69,12 +69,23 @@ def _engine(**kwargs):
         "cmake_flags": [],
         "needs_vision": False,
         "qwen4": False,
+        "picture_reader": False,
         "compile_fields": COMMON_COMPILE,
         "start_fields": ("model", "label", "context", "port", "mmproj", "chat_template", "vision"),
         "summary": "",
+        "default_context": "32k",
+        "arch": "",
+        "model_flag": "--native",
+        "context_flag": "--max-context",
+        "kv_choices": (),
+        "default_kv": "",
+        "prefill": False,
+        "vision_style": "none",
+        "extra_args": (),
     }
     item.update(kwargs)
-    if item["program"] != "strata-vision" and "mmproj" in item["start_fields"]:
+    if item["picture_reader"]:
+        item["needs_vision"] = True
         item["compile_fields"] = tuple(item["compile_fields"]) + (VISION_COMPILE,)
     return item
 
@@ -83,17 +94,32 @@ ENGINES = {
     "flash-next": _engine(
         title="Qwen3.8-Flash-Next",
         geometry="flash_next",
-        needs_vision=True,
-        summary="Published Qwen3.8-Flash-Next shape. Hidden 2560, 48 layers, 24:2 heads, 512 experts top-10. This is the default strata geometry.",
+        picture_reader=True,
+        summary="Published Qwen3.8-Flash-Next shape. Hidden 2560, 48 layers, 24:2 heads, 512 experts top-10. This is the default strata geometry. Launcher: strata.exe.",
         start_fields=("model", "label", "context", "port", "kv", "mmproj", "chat_template", "vision", "mtp"),
+        arch="qwen4exp",
+        model_flag="--native",
+        context_flag="--max-context",
+        kv_choices=("", "int8", "q4_0", "k8v4", "fp16"),
+        default_kv="int8",
+        prefill=True,
+        vision_style="reader",
+        extra_args=("--prefill", "auto"),
     ),
     "q4-lite": _engine(
         title="Qwen4-35B-A3B",
         geometry="q4_lite",
-        needs_vision=True,
+        picture_reader=True,
         qwen4=True,
-        summary="Published Qwen4-35B-A3B shape. Hidden 2048, 40 trunk layers, 16:2 heads, 256 experts top-8, plus one MTP layer in the GGUF. A flash_next engine cannot load this model.",
+        summary="Published Qwen4-35B-A3B shape. Hidden 2048, 40 trunk layers, 16:2 heads, 256 experts top-8, plus one MTP layer in the GGUF. A flash_next engine cannot load this model. Launcher: strata.exe.",
         start_fields=("model", "label", "context", "port", "kv", "effort", "mmproj", "chat_template", "vision", "mtp"),
+        arch="qwen4exp_q4_lite",
+        model_flag="--native",
+        context_flag="--max-context",
+        kv_choices=("", "int8", "fp16", "fp8", "k8v4", "q4_0"),
+        default_kv="int8",
+        prefill=True,
+        vision_style="reader",
     ),
     "q4-mid": _engine(
         title="Q4 mid geometry",
@@ -126,8 +152,15 @@ ENGINES = {
         exe="strata-inkling.exe",
         target="strata-inkling",
         cmake_flags=["-DSTRATA_BUILD_INKLING=ON", "-DSTRATA_BUILD_HY4=OFF"],
-        summary="Inkling-2-Mini engine. The program is strata-inkling.exe, with its own CMake flags.",
+        summary="Inkling-2-Mini engine. The program is strata-inkling.exe, with its own CMake flags. Launcher: strata-inkling.exe.",
         start_fields=("model", "label", "context", "port", "kv", "mmproj", "chat_template", "vision"),
+        default_context="128k",
+        arch="inkling2_loop",
+        model_flag="--native",
+        context_flag="--max-context",
+        kv_choices=("", "auto", "fp16", "fp8", "k8v8", "k8v4"),
+        default_kv="",
+        vision_style="file",
     ),
     "hy4": _engine(
         title="Hy4-Flash",
@@ -135,7 +168,16 @@ ENGINES = {
         exe="strata-hy4.exe",
         target="strata-hy4",
         cmake_flags=["-DSTRATA_BUILD_HY4=ON", "-DSTRATA_BUILD_INKLING=OFF"],
-        summary="Tencent Hy4-Flash engine. The program is strata-hy4.exe.",
+        summary="Tencent Hy4-Flash engine. The program is strata-hy4.exe. Launcher: strata-hy4.exe.",
+        start_fields=("model", "label", "context", "port", "kv", "mmproj", "chat_template", "vision"),
+        default_context="128k",
+        arch="hy4flash",
+        model_flag="--native",
+        context_flag="--max-context",
+        kv_choices=("", "auto", "fp16", "q8", "int8"),
+        default_kv="",
+        vision_style="file",
+        extra_args=("--session-reuse", "1"),
     ),
     "ling32": _engine(
         title="Ling-3.2-Air",
@@ -143,7 +185,13 @@ ENGINES = {
         exe="strata-ling32.exe",
         target="strata-ling32",
         cmake_flags=["-DSTRATA_BUILD_LING32=ON", "-DSTRATA_BUILD_HY4=OFF", "-DSTRATA_BUILD_INKLING=OFF", "-DLING32_CUDA=ON"],
-        summary="Ling-3.2-Air engine. The program is strata-ling32.exe, with CUDA enabled for Ling.",
+        summary="Ling-3.2-Air engine. The program is strata-ling32.exe, with CUDA enabled for Ling. Launcher: strata-ling32.exe.",
+        default_context="128k",
+        arch="ling32",
+        model_flag="--model",
+        context_flag="--ctx",
+        vision_style="file",
+        extra_args=("--tc", "16", "--tc-moe", "128", "--graph", "--mla-kernel", "simt"),
     ),
     "nemochonk": _engine(
         title="NemoChonk-Nano-95B-A7B",
@@ -151,8 +199,16 @@ ENGINES = {
         exe="strata-nemochonk.exe",
         target="strata-nemochonk",
         cmake_flags=["-DSTRATA_BUILD_NEMOCHONK=ON", "-DSTRATA_BUILD_INKLING=OFF"],
-        needs_vision=True,
-        summary="NemoChonk-Nano-95B-A7B engine. The program is strata-nemochonk.exe.",
+        summary="NemoChonk-Nano-95B-A7B engine. The program is strata-nemochonk.exe. Launcher: strata-nemochonk.exe. Pictures use --mmproj on that program.",
+        start_fields=("model", "label", "context", "port", "kv", "mmproj", "chat_template", "vision", "mtp"),
+        default_context="128k",
+        arch="nemochonk",
+        model_flag="--model",
+        context_flag="--ctx",
+        kv_choices=("", "bf16", "q8_0", "q4_0"),
+        default_kv="",
+        vision_style="mmproj",
+        extra_args=("--gpus", "1", "--gpu-ids", "0", "--promote", "3"),
     ),
     "glimmer": _engine(
         title="Muse-Glimmer 1.5",
@@ -160,8 +216,16 @@ ENGINES = {
         exe="strata-glimmer.exe",
         target="strata-glimmer",
         cmake_flags=["-DSTRATA_BUILD_GLIMMER=ON", "-DSTRATA_BUILD_INKLING=OFF"],
-        needs_vision=True,
-        summary="Muse-Glimmer 1.5 engine. The program is strata-glimmer.exe.",
+        summary="Muse-Glimmer 1.5 engine. The program is strata-glimmer.exe. Launcher: strata-glimmer.exe. Pictures use --mmproj on that program.",
+        start_fields=("model", "label", "context", "port", "kv", "mmproj", "chat_template", "vision"),
+        default_context="128k",
+        arch="muse-glimmer",
+        model_flag="--model",
+        context_flag="--ctx",
+        kv_choices=("", "auto", "fp16", "q8_0", "q5_0", "q4_0", "q4_1", "nvfp4"),
+        default_kv="auto",
+        vision_style="mmproj",
+        extra_args=("--parallel", "1"),
     ),
     "dsv41": _engine(
         title="DeepSeek-V4.1-Flash-1214",
@@ -169,7 +233,13 @@ ENGINES = {
         exe="strata-dsv41.exe",
         target="strata-dsv41",
         cmake_flags=["-DSTRATA_BUILD_DSV41=ON", "-DSTRATA_BUILD_INKLING=OFF"],
-        summary="DeepSeek-V4.1-Flash-1214 engine. The program is strata-dsv41.exe.",
+        summary="DeepSeek-V4.1-Flash-1214 engine. The program is strata-dsv41.exe. Launcher: strata-dsv41.exe.",
+        default_context="128k",
+        arch="deepseek41",
+        model_flag="--model",
+        context_flag="--max-context",
+        vision_style="mmproj",
+        extra_args=("--eos", "1"),
     ),
 }
 
@@ -200,8 +270,42 @@ def can_use_mmproj(core: str) -> bool:
     return core != "vision" and "mmproj" in spec["start_fields"]
 
 
+def uses_picture_reader(core: str) -> bool:
+    try:
+        return bool(engine(core).get("picture_reader"))
+    except KeyError:
+        return False
+
+
+def start_choices(core: str) -> dict:
+    spec = engine(core)
+    choices = dict(START_CHOICES)
+    if spec.get("kv_choices"):
+        choices["kv"] = tuple(spec["kv_choices"])
+    return choices
+
+
+def launch_of(core: str) -> dict:
+    spec = engine(core)
+    return {
+        "core": core,
+        "program": spec["program"],
+        "exe": spec["exe"],
+        "arch": spec.get("arch") or "",
+        "model_flag": spec.get("model_flag") or "--native",
+        "context_flag": spec.get("context_flag") or "--max-context",
+        "kv_choices": tuple(spec.get("kv_choices") or ()),
+        "default_kv": spec.get("default_kv") or "",
+        "prefill": bool(spec.get("prefill")),
+        "vision_style": spec.get("vision_style") or "none",
+        "picture_reader": bool(spec.get("picture_reader")),
+        "extra_args": tuple(spec.get("extra_args") or ()),
+        "title": spec.get("title") or core,
+    }
+
+
 def wants_vision_compile(core: str, values: dict | None = None) -> bool:
-    if not can_use_mmproj(core):
+    if not uses_picture_reader(core):
         return False
     raw = str((values or {}).get("with_vision") or "OFF").strip().upper()
     return raw in ("ON", "TRUE", "1", "YES")
@@ -220,9 +324,9 @@ def start_defaults(core: str) -> dict:
         "core": core,
         "model": "",
         "label": "",
-        "context": "32k",
+        "context": str(spec.get("default_context") or "32k"),
         "port": str(default_port()),
-        "kv": "int8" if "kv" in spec["start_fields"] else "",
+        "kv": str(spec.get("default_kv") or "") if "kv" in spec["start_fields"] else "",
         "effort": "low" if "effort" in spec["start_fields"] else "",
         "mmproj": "",
         "chat_template": "",

@@ -20,7 +20,7 @@ Read [modules.md](modules.md) before editing a listed file or resolving a rebase
 - `STRATA_PORTABLE_ROOT` set puts Strata-owned writes under that root. A dedicated `STRATA_*` variable still wins for its own path.
 - Portable start does not call `setup.py`, does not download a model, and does not restore `START-HERE.bat`, `UPDATE.bat`, or `PORTABLE-*.bat`.
 - Models stay outside the output folder. mmproj is optional. Empty mmproj starts text-only.
-- A core that can use mmproj may compile vision with **Also compile vision**. If vision is missing at start, write `BUILD-vision.bat` and ask the user to run it.
+- Flash-Next and Qwen4 pictures use `strata-vision`. Those cores may compile vision with **Also compile vision**. If that reader is missing at start, write `BUILD-vision.bat` and ask the user to run it. Other engines take their own picture flags.
 - The output `START.bat` opens the portable page and does not load a model. Models has Load and Stop. A measured model shows its average decode tok/s left of Loading or Loaded. Chat shows the loaded model and cannot switch it. Click the model name to edit Chat and Sampling values; leaving the panel saves them. Temperature, Top P, and Top K default to 1, 0.95, and 20. Other Setting fields use the model default when empty. Chat streams replies, accepts dropped files, can remove a pending attachment, shows sent pictures and files in history, and previews a clicked picture or file in the Chat page. A Chat turn sends that model's system prompt, then that turn's files, then that turn's text. Chat renders markdown tables and KaTeX formulas. Editing a user message happens in the bubble. Thinking stays collapsed until opened. Chat font size is on the Chat page. Chat and `/inference/v1` use the loaded model. Chat shows a context ring and live tok/s while a reply runs. Each model's Setting page holds load options, mmproj, context, Chat, and Sampling. Settings lists Environment, Display, Tools, Skills, and About. About shows page version 1.0.0 and links to the GitHub repo and the portable docs. The API page shows `/inference/v1` and can turn on a random API key. Compatible API calls need that key while the switch is on. The Chat page does not use the key. Chat uses that model's Setting. External API calls use the request fields only. `/props` reports `model`. API requests and replies use UTF-8. The page sources live in `profile-configuration/web` and are copied to `<output>/web`. Official `terminal/serve/web` is not edited. Each model's `START.bat` still launches the engine `--serve` line protocol.
 - Chat history, UI prefs, and each model's `chat-defaults.json` stay in the output folder. The page does not use `localStorage` or IndexedDB. A live Chat reply stays in memory and is written to disk about once a second, then again when the reply ends.
 - Loading or switching a model prints serve and engine output in the `START.bat` CMD window. The page does not show a CLI pane by default.
@@ -92,7 +92,11 @@ Confirm:
 - set root moves settings, data, components, state, profiles, and cache under the root
 - output directory inside the repo is rejected
 - empty mmproj does not require vision
-- missing vision with mmproj writes `BUILD-vision.bat`
+- missing vision with mmproj writes `BUILD-vision.bat` for Flash-Next and Qwen4
+- glimmer start writes `--model` and `--mmproj`, nemochonk start writes `--model` and `--ctx`, flash-next start writes `--native`
+- Models and Setting show the launcher program for each model
+- Setting Load shows MTP only for Qwen4 and NemoChonk, and a chosen MTP value stays stored
+- Setting context accepts 256K, 1M, or a token count and writes --ctx or --max-context
 - a start with mmproj also writes `models/<label>/START-TEXT.bat` and `config-text.json`
 - two labels can sit in one output directory, each under its own `models/<label>` folder
 - a split Qwen4 GGUF writes `--ple-gguf` to the shard that holds the PLE table

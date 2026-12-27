@@ -309,6 +309,12 @@ class PortableChatStore(unittest.TestCase):
             saved = runtime.store.save_model_settings("alpha", {"context": 4096, "kv": "int8", "prefill": "auto", "load_mmproj": False})
             self.assertEqual(saved["context"], 4096)
             self.assertEqual(saved["kv"], "int8")
+            sized = runtime.store.save_model_settings("alpha", {"context": "256K"})
+            self.assertEqual(sized["context"], 262144)
+            million = runtime.store.save_model_settings("alpha", {"context": "1M"})
+            self.assertEqual(million["context"], 1048576)
+            cfg = json.loads((root / "models" / "alpha" / "config.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["args"][cfg["args"].index("--max-context") + 1], "1048576")
             tools = runtime.store.save_tools({"enabled": True, "mcp_enabled": False, "disabled": ["exec_shell_command"]})
             self.assertIn("exec_shell_command", tools["disabled"])
             skills = runtime.store.save_skills({"skills": [{"name": "Brief", "instructions": "Keep answers short.", "enabled": True}]})
@@ -368,3 +374,150 @@ class PortableChatStore(unittest.TestCase):
                 httpd.shutdown()
                 httpd.server_close()
                 portable_host.RUNTIME = None
+
+    def test_launcher_fields_follow_the_engine(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            home = root / "models" / "muse"
+            home.mkdir(parents=True)
+            mmproj = root / "mmproj.gguf"
+            mmproj.write_bytes(b"mmproj")
+            (home / "config.json").write_text(
+                json.dumps(
+                    {
+                        "exe": "engines/glimmer/strata-glimmer.exe",
+                        "portable_core": "glimmer",
+                        "portable_program": "strata-glimmer",
+                        "arch": "muse-glimmer",
+                        "model_name": "muse",
+                        "args": ["--model", "muse.gguf", "--ctx", "8192", "--kv", "auto", "--mmproj", str(mmproj), "--vision-mode", "gpu"],
+                        "glimmer_mmproj": str(mmproj),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (home / "profile.json").write_text(
+                json.dumps({"core": "glimmer", "model": "muse.gguf", "mmproj": str(mmproj), "vision": "gpu"}),
+                encoding="utf-8",
+            )
+            store = portable_store.Store(root)
+            listed = store.list_models()[0]
+            self.assertEqual(listed["program"], "strata-glimmer")
+            self.assertIn("strata-glimmer.exe", listed["launcher"])
+            self.assertTrue(listed["vision"])
+            load = store.load_model_settings("muse")
+            self.assertEqual(load["program"], "strata-glimmer")
+            self.assertNotIn("prefill", load["fields"])
+            self.assertIn("q8_0", load["kv_choices"])
+            self.assertNotIn("int8", load["kv_choices"])
+            self.assertEqual(load["vision_style"], "mmproj")
+            with self.assertRaises(ValueError):
+                store.save_model_settings("muse", {"kv": "int8"})
+            saved = store.save_model_settings("muse", {"context": "256K", "kv": "q8_0", "load_mmproj": True, "mmproj": str(mmproj), "vision": "cpu"})
+            self.assertEqual(saved["context"], 262144)
+            self.assertEqual(saved["kv"], "q8_0")
+            cfg = json.loads((home / "config.json").read_text(encoding="utf-8"))
+            self.assertIn("--ctx", cfg["args"])
+            self.assertNotIn("--max-context", cfg["args"])
+            self.assertNotIn("--prefill", cfg["args"])
+            self.assertEqual(cfg["args"][cfg["args"].index("--vision-mode") + 1], "cpu")
+            page = (PROFILE / "web" / "index.html").read_text(encoding="utf-8")
+            script = (PROFILE / "web" / "app.js").read_text(encoding="utf-8")
+            self.assertIn("ms-launcher", page)
+            self.assertIn("256K, 1M, or a token count", page)
+            self.assertIn("item.program", script)
+            self.assertIn("load.fields", script)
+            self.assertIn("formatContext(load.context)", script)
+            self.assertIn("dataset.unavailable", script)
+            self.assertIn("showModelSettingsSection(state.modelSettingsSection)", script)
+
+    def test_mtp_setting_stays_with_the_launcher(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            qwen = root / "models" / "qwen4"
+            qwen.mkdir(parents=True)
+            runtime = qwen / "prepare" / "mtp-rt"
+            runtime.mkdir(parents=True)
+            (runtime / "dense.bin").write_bytes(b"mtp")
+            (qwen / "config.json").write_text(
+                json.dumps(
+                    {
+                        "exe": "engines/q4-lite/strata.exe",
+                        "portable_core": "q4-lite",
+                        "arch": "qwen4exp_q4_lite",
+                        "model_name": "qwen4",
+                        "args": ["--native", "trunk.gguf", "--max-context", "8192", "--prefill", "auto", "--kv", "int8", "--spec", "2"],
+                        "qwen4_mtp": "models/qwen4/prepare/mtp-rt",
+                        "qwen4_mtp_mode": "auto",
+                        "qwen4_mtp_spec": 2,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (qwen / "profile.json").write_text(json.dumps({"core": "q4-lite", "mtp": "auto"}), encoding="utf-8")
+            muse = root / "models" / "muse"
+            muse.mkdir(parents=True)
+            (muse / "config.json").write_text(
+                json.dumps(
+                    {
+                        "exe": "engines/glimmer/strata-glimmer.exe",
+                        "portable_core": "glimmer",
+                        "arch": "muse-glimmer",
+                        "model_name": "muse",
+                        "args": ["--model", "muse.gguf", "--ctx", "8192", "--kv", "auto"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (muse / "profile.json").write_text(json.dumps({"core": "glimmer", "mtp": "off"}), encoding="utf-8")
+            nemo = root / "models" / "nemo"
+            nemo.mkdir(parents=True)
+            model = root / "nemo.gguf"
+            model.write_bytes(b"gguf")
+            (nemo / "config.json").write_text(
+                json.dumps(
+                    {
+                        "exe": "engines/nemochonk/strata-nemochonk.exe",
+                        "portable_core": "nemochonk",
+                        "arch": "nemochonk",
+                        "model_name": "nemo",
+                        "args": ["--model", str(model), "--ctx", "8192", "--mtp", "0"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (nemo / "profile.json").write_text(json.dumps({"core": "nemochonk", "model": str(model), "mtp": "off"}), encoding="utf-8")
+            store = portable_store.Store(root)
+            qwen_load = store.load_model_settings("qwen4")
+            self.assertTrue(qwen_load["has_mtp"])
+            self.assertIn("mtp", qwen_load["fields"])
+            self.assertIn("spec", qwen_load["fields"])
+            saved = store.save_model_settings("qwen4", {"mtp": "on", "spec": "2", "load_mmproj": False})
+            self.assertEqual(saved["mtp"], "on")
+            self.assertTrue(saved["has_mtp"])
+            cfg = json.loads((qwen / "config.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["qwen4_mtp_mode"], "on")
+            self.assertEqual(json.loads((qwen / "profile.json").read_text(encoding="utf-8"))["mtp"], "on")
+            off = store.save_model_settings("qwen4", {"mtp": "off", "load_mmproj": False})
+            self.assertEqual(off["mtp"], "off")
+            self.assertTrue(off["has_mtp"])
+            self.assertEqual(json.loads((qwen / "config.json").read_text(encoding="utf-8"))["qwen4_mtp_mode"], "off")
+            muse_load = store.load_model_settings("muse")
+            self.assertFalse(muse_load["has_mtp"])
+            self.assertNotIn("mtp", muse_load["fields"])
+            self.assertNotIn("spec", muse_load["fields"])
+            self.assertNotIn("prefill", muse_load["fields"])
+            ignored = store.save_model_settings("muse", {"mtp": "on", "load_mmproj": False})
+            self.assertFalse(ignored["has_mtp"])
+            self.assertNotIn("qwen4_mtp_mode", json.loads((muse / "config.json").read_text(encoding="utf-8")))
+            self.assertEqual(json.loads((muse / "profile.json").read_text(encoding="utf-8"))["mtp"], "off")
+            nemo_load = store.load_model_settings("nemo")
+            self.assertTrue(nemo_load["has_mtp"])
+            self.assertIn("mtp", nemo_load["fields"])
+            self.assertNotIn("spec", nemo_load["fields"])
+            self.assertEqual(nemo_load["mtp"], "off")
+            nemo_saved = store.save_model_settings("nemo", {"mtp": "on", "load_mmproj": False})
+            self.assertEqual(nemo_saved["mtp"], "on")
+            nemo_cfg = json.loads((nemo / "config.json").read_text(encoding="utf-8"))
+            self.assertEqual(nemo_cfg["args"][nemo_cfg["args"].index("--mtp") + 1], "1")
+            self.assertEqual(json.loads((nemo / "profile.json").read_text(encoding="utf-8"))["mtp"], "on")

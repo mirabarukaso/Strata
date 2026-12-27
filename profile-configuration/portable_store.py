@@ -247,14 +247,19 @@ class Store:
             cfg = read_json(config, {})
             profile = read_json(folder / "profile.json", {})
             model_path = str(profile.get("model") or "")
+            args = cfg.get("args") if isinstance(cfg.get("args"), list) else []
+            launch = _launch_info(cfg, profile, folder)
             found.append(
                 {
                     "label": folder.name,
                     "name": str(cfg.get("model_name") or folder.name),
                     "file": Path(model_path).name if model_path else folder.name,
-                    "vision": bool(cfg.get("vision")),
-                    "context": _context_from_args(cfg.get("args") or []),
+                    "vision": _has_pictures(cfg, args),
+                    "context": _context_from_args(args),
                     "decode_tok_s": self.decode_speed(folder.name),
+                    "core": launch["core"],
+                    "program": launch["program"],
+                    "launcher": launch["launcher"],
                 }
             )
         return found
@@ -320,20 +325,42 @@ class Store:
             profile = {}
         args = cfg.get("args") if isinstance(cfg.get("args"), list) else []
         vision = cfg.get("vision") if isinstance(cfg.get("vision"), dict) else {}
-        mmproj = str(vision.get("mmproj") or profile.get("mmproj") or "")
+        launch = _launch_info(cfg, profile, home)
+        mmproj = str(
+            vision.get("mmproj")
+            or _arg_value(args, "--mmproj")
+            or _vision_file_arg(args)
+            or profile.get("mmproj")
+            or ""
+        )
         spec = _arg_value(args, "--spec")
+        vision_mode = str(profile.get("vision") or "off")
+        if vision:
+            vision_mode = "gpu" if vision.get("gpu") else "cpu"
+        elif _arg_value(args, "--vision-mode"):
+            vision_mode = str(_arg_value(args, "--vision-mode"))
+        elif _arg_value(args, "--vision-device") or _arg_value(args, "--vision-reader"):
+            vision_mode = str(_arg_value(args, "--vision-device") or _arg_value(args, "--vision-reader"))
+        elif mmproj and _has_pictures(cfg, args):
+            vision_mode = "gpu"
         return {
-            "context": _context_from_args(args) or _int_or_none(profile.get("context")),
+            "context": _context_from_args(args) or _parse_context_or_none(profile.get("context")),
             "kv": str(_arg_value(args, "--kv") or profile.get("kv") or ""),
             "prefill": str(_arg_value(args, "--prefill") or ""),
             "spec": _int_or_none(spec) if spec not in (None, "") else _int_or_none(cfg.get("qwen4_mtp_spec")),
-            "mtp": str(cfg.get("qwen4_mtp_mode") or profile.get("mtp") or ""),
-            "has_mtp": bool(cfg.get("qwen4_mtp")),
+            "mtp": _mtp_setting(cfg, profile, args, launch["core"]),
+            "has_mtp": bool(launch["has_mtp"]),
             "mmproj": mmproj,
-            "load_mmproj": bool(vision and mmproj),
-            "vision": "gpu" if vision.get("gpu") else ("cpu" if vision else str(profile.get("vision") or "off")),
+            "load_mmproj": bool(mmproj) and _has_pictures(cfg, args),
+            "vision": vision_mode if mmproj else "off",
             "vision_exe": str(vision.get("exe") or "engines/vision/strata-vision.exe"),
             "model": str(vision.get("model") or profile.get("model") or ""),
+            "core": launch["core"],
+            "program": launch["program"],
+            "launcher": launch["launcher"],
+            "fields": launch["fields"],
+            "kv_choices": launch["kv_choices"],
+            "vision_style": launch["vision_style"],
         }
 
     def save_model_settings(self, label: str, raw: dict) -> dict:
@@ -347,23 +374,28 @@ class Store:
         if not isinstance(profile, dict):
             profile = {}
         args = [str(item) for item in (cfg.get("args") or [])]
+        launch = _launch_info(cfg, profile, home)
+        context_flag = launch["context_flag"]
         if "context" in raw:
+            args = _drop_arg(args, "--max-context")
+            args = _drop_arg(args, "--ctx")
             if raw.get("context") in (None, ""):
-                args = _drop_arg(args, "--max-context")
                 profile["context"] = ""
             else:
-                context = int(raw["context"])
-                if context < 256:
-                    raise ValueError("context must be at least 256")
-                args = _set_arg(args, "--max-context", str(context))
+                context = parse_context(raw["context"])
+                args = _set_arg(args, context_flag, str(context))
                 profile["context"] = str(context)
         if "kv" in raw:
             kv = str(raw.get("kv") or "").strip()
+            if kv and launch["kv_choices"] and kv not in launch["kv_choices"]:
+                raise ValueError(f"{launch['program']} does not take --kv {kv}")
             args = _set_arg(args, "--kv", kv) if kv else _drop_arg(args, "--kv")
             profile["kv"] = kv
-        if "prefill" in raw:
+        if "prefill" in raw and launch["prefill"]:
             prefill = str(raw.get("prefill") or "").strip()
             args = _set_arg(args, "--prefill", prefill) if prefill else _drop_arg(args, "--prefill")
+        elif not launch["prefill"]:
+            args = _drop_arg(args, "--prefill")
         if "spec" in raw:
             if raw.get("spec") in (None, ""):
                 args = _drop_arg(args, "--spec")
@@ -371,38 +403,70 @@ class Store:
                 spec = max(1, int(raw["spec"]))
                 args = _set_arg(args, "--spec", str(spec))
                 cfg["qwen4_mtp_spec"] = spec
-        if "mtp" in raw and cfg.get("qwen4_mtp"):
-            mtp = str(raw.get("mtp") or "auto")
-            if mtp not in ("off", "auto", "on"):
-                raise ValueError("mtp must be off, auto, or on")
-            cfg["qwen4_mtp_mode"] = mtp
+        if "mtp" in raw and launch["has_mtp"]:
+            mtp = _mtp_mode_word(raw.get("mtp"))
             profile["mtp"] = mtp
+            if launch["core"] == "nemochonk":
+                args = _apply_nemochonk_mtp(args, profile, mtp)
+            else:
+                sidecar = _qwen4_mtp_path(self.root, home, cfg)
+                if not sidecar:
+                    raise ValueError("MTP runtime is missing")
+                cfg["qwen4_mtp"] = sidecar
+                cfg["qwen4_mtp_mode"] = mtp
         load_mmproj = bool(raw.get("load_mmproj"))
         mmproj = str(raw.get("mmproj") or "").strip()
         vision_mode = str(raw.get("vision") or "gpu")
         if vision_mode not in ("off", "gpu", "cpu"):
             vision_mode = "gpu"
+        args = _drop_arg(args, "--vision")
+        args = _drop_arg(args, "--mmproj")
+        args = _drop_arg(args, "--vision-mode")
+        args = _drop_arg(args, "--vision-device")
+        args = _drop_arg(args, "--vision-reader")
+        cfg.pop("vision", None)
+        for key in (
+            "glimmer_mmproj",
+            "glimmer_vision_device",
+            "dsv41_mmproj",
+            "dsv41_vision_device",
+        ):
+            cfg.pop(key, None)
         if load_mmproj:
             if not mmproj:
                 raise ValueError("mmproj path is empty")
             if not Path(mmproj).is_file():
                 raise ValueError(f"mmproj is missing: {mmproj}")
-            vision = cfg.get("vision") if isinstance(cfg.get("vision"), dict) else {}
-            model_path = str(vision.get("model") or profile.get("model") or "")
-            cfg["vision"] = {
-                "exe": str(vision.get("exe") or "engines/vision/strata-vision.exe"),
-                "mmproj": mmproj,
-                "model": model_path,
-                "gpu": vision_mode != "cpu",
-            }
-            if "--vision" not in args:
+            style = launch["vision_style"]
+            if style == "reader":
+                model_path = str(profile.get("model") or "")
+                cfg["vision"] = {
+                    "exe": "engines/vision/strata-vision.exe",
+                    "mmproj": mmproj,
+                    "model": model_path,
+                    "gpu": vision_mode != "cpu",
+                }
                 args.append("--vision")
+            elif style == "mmproj":
+                args += ["--mmproj", mmproj]
+                if launch["core"] in ("glimmer", "dsv41"):
+                    args += ["--vision-mode", "cpu" if vision_mode == "cpu" else "gpu"]
+                    key = "glimmer_mmproj" if launch["core"] == "glimmer" else "dsv41_mmproj"
+                    device_key = "glimmer_vision_device" if launch["core"] == "glimmer" else "dsv41_vision_device"
+                    cfg[key] = mmproj
+                    cfg[device_key] = "cpu" if vision_mode == "cpu" else "gpu"
+            elif style == "file":
+                args += ["--vision", mmproj]
+                if launch["core"] == "inkling":
+                    args += ["--vision-reader", "cpu" if vision_mode == "cpu" else "gpu"]
+                elif launch["core"] == "ling32":
+                    args += ["--vision-device", "cpu" if vision_mode == "cpu" else "gpu"]
             profile["mmproj"] = mmproj
             profile["vision"] = "cpu" if vision_mode == "cpu" else "gpu"
         else:
-            cfg.pop("vision", None)
-            args = [item for item in args if item != "--vision"]
             profile["vision"] = "off"
+            if launch["core"] == "dsv41":
+                args += ["--vision", "off"]
         cfg["args"] = args
         write_json(config_path, cfg)
         if profile:
@@ -757,15 +821,151 @@ class Store:
         }
 
 
+_CORE_BY_EXE = {
+    "strata.exe": "flash-next",
+    "strata": "flash-next",
+    "strata-inkling.exe": "inkling",
+    "strata-inkling": "inkling",
+    "strata-hy4.exe": "hy4",
+    "strata-hy4": "hy4",
+    "strata-ling32.exe": "ling32",
+    "strata-ling32": "ling32",
+    "strata-nemochonk.exe": "nemochonk",
+    "strata-nemochonk": "nemochonk",
+    "strata-glimmer.exe": "glimmer",
+    "strata-glimmer": "glimmer",
+    "strata-dsv41.exe": "dsv41",
+    "strata-dsv41": "dsv41",
+}
+
+_LAUNCH = {
+    "flash-next": {"program": "strata", "context_flag": "--max-context", "prefill": True, "vision_style": "reader", "kv_choices": ("", "int8", "q4_0", "k8v4", "fp16"), "fields": ("context", "kv", "prefill", "mmproj", "vision", "mtp", "spec")},
+    "q4-lite": {"program": "strata", "context_flag": "--max-context", "prefill": True, "vision_style": "reader", "kv_choices": ("", "int8", "fp16", "fp8", "k8v4", "q4_0"), "fields": ("context", "kv", "prefill", "mmproj", "vision", "mtp", "spec")},
+    "inkling": {"program": "strata-inkling", "context_flag": "--max-context", "prefill": False, "vision_style": "file", "kv_choices": ("", "auto", "fp16", "fp8", "k8v8", "k8v4"), "fields": ("context", "kv", "mmproj", "vision")},
+    "hy4": {"program": "strata-hy4", "context_flag": "--max-context", "prefill": False, "vision_style": "file", "kv_choices": ("", "auto", "fp16", "q8", "int8"), "fields": ("context", "kv", "mmproj", "vision")},
+    "ling32": {"program": "strata-ling32", "context_flag": "--ctx", "prefill": False, "vision_style": "file", "kv_choices": (), "fields": ("context", "mmproj", "vision")},
+    "nemochonk": {"program": "strata-nemochonk", "context_flag": "--ctx", "prefill": False, "vision_style": "mmproj", "kv_choices": ("", "bf16", "q8_0", "q4_0"), "fields": ("context", "kv", "mmproj", "vision", "mtp")},
+    "glimmer": {"program": "strata-glimmer", "context_flag": "--ctx", "prefill": False, "vision_style": "mmproj", "kv_choices": ("", "auto", "fp16", "q8_0", "q5_0", "q4_0", "q4_1", "nvfp4"), "fields": ("context", "kv", "mmproj", "vision")},
+    "dsv41": {"program": "strata-dsv41", "context_flag": "--max-context", "prefill": False, "vision_style": "mmproj", "kv_choices": (), "fields": ("context", "mmproj", "vision")},
+}
+
+
+def _exe_name(cfg: dict) -> str:
+    return str(cfg.get("exe") or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+
+
+def _mtp_mode_word(value) -> str:
+    word = str(value or "auto").strip().lower()
+    if word not in ("off", "auto", "on"):
+        raise ValueError("mtp must be off, auto, or on")
+    return word
+
+
+def _qwen4_mtp_path(root: Path, home: Path, cfg: dict) -> str:
+    if cfg.get("qwen4_mtp"):
+        return str(cfg.get("qwen4_mtp"))
+    runtime = home / "prepare" / "mtp-rt"
+    if not (runtime / "dense.bin").is_file():
+        return ""
+    try:
+        return runtime.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return str(runtime)
+
+
+def _has_mtp(cfg: dict, home: Path | None, core: str) -> bool:
+    if core == "nemochonk":
+        return True
+    if cfg.get("qwen4_mtp"):
+        return True
+    return bool(home is not None and core == "q4-lite" and (home / "prepare" / "mtp-rt" / "dense.bin").is_file())
+
+
+def _mtp_setting(cfg: dict, profile: dict, args, core: str) -> str:
+    if core == "nemochonk":
+        asked = str(profile.get("mtp") or "").strip().lower()
+        if asked in ("off", "auto", "on"):
+            return asked
+        flag = str(_arg_value(args, "--mtp") or "")
+        if flag in ("1", "on"):
+            return "on"
+        if flag in ("0", "off"):
+            return "off"
+        return "auto"
+    return str(cfg.get("qwen4_mtp_mode") or profile.get("mtp") or "")
+
+
+def _apply_nemochonk_mtp(args: list[str], profile: dict, mode: str) -> list[str]:
+    model = Path(str(profile.get("model") or ""))
+    folder = model.parent if model.suffix else model
+    mtp_file = None
+    if folder.is_dir():
+        mtp_file = next((path for path in sorted(folder.glob("mtp*.gguf")) if path.is_file()), None)
+    use = mode == "on" or (mode == "auto" and mtp_file is not None)
+    args = _set_arg(list(args), "--mtp", "1" if use else "0")
+    args = _drop_arg(args, "--mtp-gguf")
+    if use and mtp_file is not None:
+        args = _set_arg(args, "--mtp-gguf", str(mtp_file.resolve()))
+    return args
+
+
+def _launch_info(cfg: dict, profile: dict, home: Path | None = None) -> dict:
+    core = str(profile.get("core") or cfg.get("portable_core") or "")
+    exe = _exe_name(cfg)
+    if not core:
+        core = _CORE_BY_EXE.get(exe, "")
+        if core == "flash-next" and str(cfg.get("arch") or "") == "qwen4exp_q4_lite":
+            core = "q4-lite"
+        if "--pack" in (cfg.get("args") or []) and "--ple-gguf" in (cfg.get("args") or []):
+            core = "q4-lite"
+    spec = dict(_LAUNCH.get(core) or _LAUNCH["flash-next"])
+    program = str(cfg.get("portable_program") or spec["program"])
+    launcher = f"engines/{core}/{exe or (program + ('.exe' if not program.endswith('.exe') else ''))}" if core else (exe or program)
+    fields = list(spec["fields"])
+    has_mtp = _has_mtp(cfg, home, core or "flash-next")
+    if not has_mtp:
+        fields = [item for item in fields if item not in ("mtp", "spec")]
+    elif "spec" not in spec["fields"]:
+        fields = [item for item in fields if item != "spec"]
+    return {
+        "core": core or "flash-next",
+        "program": program,
+        "launcher": launcher.replace("\\", "/"),
+        "context_flag": spec["context_flag"],
+        "prefill": spec["prefill"],
+        "vision_style": spec["vision_style"],
+        "kv_choices": list(spec["kv_choices"]),
+        "fields": fields,
+        "has_mtp": has_mtp,
+    }
+
+
+def _vision_file_arg(args) -> str:
+    value = _arg_value(args, "--vision")
+    return str(value) if value else ""
+
+
+def _has_pictures(cfg: dict, args) -> bool:
+    if isinstance(cfg.get("vision"), dict) and cfg["vision"].get("mmproj"):
+        return True
+    if _arg_value(args, "--mmproj"):
+        return True
+    vision = _arg_value(args, "--vision")
+    if vision and str(vision).strip().lower() not in ("off", "none", "0", "false", "no"):
+        return True
+    return "--vision" in (args or []) and not vision
+
+
 def _context_from_args(args) -> int | None:
     if not isinstance(args, list):
         return None
-    for index, item in enumerate(args):
-        if item == "--max-context" and index + 1 < len(args):
-            try:
-                return int(args[index + 1])
-            except (TypeError, ValueError):
-                return None
+    for flag in ("--max-context", "--ctx"):
+        for index, item in enumerate(args):
+            if item == flag and index + 1 < len(args):
+                try:
+                    return int(args[index + 1])
+                except (TypeError, ValueError):
+                    return None
     return None
 
 
@@ -806,16 +1006,37 @@ def _drop_arg(args: list[str], flag: str) -> list[str]:
     return out
 
 
+def parse_context(text) -> int:
+    raw = str(text).strip().lower().replace(" ", "").replace("_", "").replace(",", "")
+    if raw.endswith("k") or raw.endswith("m"):
+        number, suffix = raw[:-1], raw[-1]
+    else:
+        number, suffix = raw, ""
+    if not number or number.count(".") > 1 or not number.replace(".", "", 1).isdigit():
+        raise ValueError("context must be a token count, or a size such as 256K or 1M")
+    scale = {"": 1, "k": 1024, "m": 1024 * 1024}[suffix]
+    tokens = int(round(float(number) * scale))
+    if tokens < 256:
+        raise ValueError("context must be at least 256")
+    return tokens
+
+
+def _parse_context_or_none(value):
+    if value in (None, ""):
+        return None
+    try:
+        return parse_context(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _int_or_none(value):
     if value in (None, ""):
         return None
     try:
         return int(value)
     except (TypeError, ValueError):
-        text = str(value).strip().lower()
-        if text.endswith("k") and text[:-1].replace(".", "", 1).isdigit():
-            return int(float(text[:-1]) * 1024)
-        return None
+        return _parse_context_or_none(value)
 
 
 def _clean_mcp_servers(raw: dict) -> dict:

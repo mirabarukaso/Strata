@@ -70,34 +70,32 @@
           </div>
           <div class="settings-main">
             <div class="settings-section" data-section="load">
+              <div class="field" data-search="launcher engine program">
+                <label>Launcher</label>
+                <p id="ms-launcher" class="help">The engine program this model starts.</p>
+              </div>
               <div class="field" data-search="context length ctx">
                 <label for="ms-context">Context length</label>
-                <input id="ms-context" type="number" min="256" placeholder="Model default">
-                <p class="help">Tokens. 32768 is 32k. Leave empty to use the model default.</p>
+                <input id="ms-context" type="text" inputmode="text" placeholder="256K, 1M, or a token count">
+                <p class="help">This launcher writes the context flag for the next load. 256K is 262144 tokens. 1M is 1048576 tokens. A plain number is a token count. Leave empty to use the model default.</p>
               </div>
-              <div class="field" data-search="kv cache">
+              <div class="field" id="ms-kv-field" data-search="kv cache">
                 <label for="ms-kv">KV cache</label>
-                <select id="ms-kv">
-                  <option value="">default</option>
-                  <option value="int8">int8</option>
-                  <option value="int4">int4</option>
-                  <option value="fp16">fp16</option>
-                  <option value="auto">auto</option>
-                </select>
+                <select id="ms-kv"></select>
               </div>
-              <div class="field" data-search="prefill">
+              <div class="field" id="ms-prefill-field" data-search="prefill">
                 <label for="ms-prefill">Prefill</label>
                 <input id="ms-prefill" type="text" placeholder="Empty uses the model default">
               </div>
-              <div class="field" data-search="mmproj vision">
+              <div class="field" id="ms-mmproj-field" data-search="mmproj vision">
                 <label class="check-row"><input id="ms-mmproj-on" type="checkbox"> Load mmproj</label>
-                <p class="help">Pictures need the vision engine and an mmproj file.</p>
+                <p id="ms-mmproj-help" class="help">Pictures need the vision engine and an mmproj file.</p>
               </div>
-              <div class="field" data-search="mmproj path">
+              <div class="field" id="ms-mmproj-path-field" data-search="mmproj path">
                 <label for="ms-mmproj">mmproj path</label>
                 <input id="ms-mmproj" type="text" placeholder="Path to the mmproj GGUF">
               </div>
-              <div class="field" data-search="vision gpu cpu">
+              <div class="field" id="ms-vision-field" data-search="vision gpu cpu">
                 <label for="ms-vision">Vision</label>
                 <select id="ms-vision">
                   <option value="gpu">GPU</option>

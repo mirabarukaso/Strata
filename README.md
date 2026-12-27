@@ -47,10 +47,11 @@ BUILD-q4-lite.bat
 
 On the Compile page, pick an engine and generate its `BUILD-<core>.bat`. The window explains the
 core and each compile field. Qwen4-35B-A3B uses `q4-lite`. `q4-mid`, `q4-deep`, and `q4-big` are
-other compiled shapes; details are in [docs/PORTABLE.md](docs/PORTABLE.md#cores). A core that can
-use mmproj has **Also compile vision**. Leave it `OFF` to compile only the model core. Set it
-`ON` to also write and compile `BUILD-vision.bat`. If you start later with an mmproj path and the
-picture reader is missing, the Start check writes `BUILD-vision.bat` and asks you to run it.
+other compiled shapes; details are in [docs/PORTABLE.md](docs/PORTABLE.md#cores). Flash-Next and
+Qwen4 have **Also compile vision**. Leave it `OFF` to compile only the model core. Set it
+`ON` to also write and compile `BUILD-vision.bat`. If you start Flash-Next or Qwen4 later with an
+mmproj path and the picture reader is missing, the Start check writes `BUILD-vision.bat` and asks
+you to run it. Other engines read pictures with their own flags.
 Several cores can sit in the output directory at once. Shared files stay at the root. Each model
 keeps its own folder:
 
@@ -94,6 +95,7 @@ include the official chat page. The window stays usable while that runs. When it
 dialog names `<output>\START.bat`. That bat opens the portable page and does not load a model. Models has Load and Stop.
 Chat shows the loaded model, streams replies, and shows a context ring with live tok/s. Models shows a measured
 model's average decode tok/s. Each model's Setting page holds load, mmproj, context, Chat, and Sampling.
+Qwen4 and NemoChonk also keep MTP on that Load page.
 Settings lists Environment, Display, Tools, Skills, and About. About shows page version 1.0.0.
 The API page shows `/inference/v1` and can turn on a random API key. Load and switch output stays in
 the `START.bat` window. The page sources stay in `profile-configuration/web`. Official
@@ -117,11 +119,13 @@ CONFIG.bat
 BUILD-q4-lite.bat
 ```
 
-To read pictures, set **Also compile vision** to `ON` before generating the model bat, or run
-`BUILD-vision.bat` after the Start check asks for it.
+To read pictures on Flash-Next or Qwen4, set **Also compile vision** to `ON` before generating the
+model bat, or run `BUILD-vision.bat` after the Start check asks for it. Glimmer and NemoChonk
+take the mmproj file on their own launcher.
 
 Then on the Start page, set an output directory outside the repo, set the model folder, GGUF, or
-any shard of a split GGUF, context `128k` if you want 131072 tokens, and generate the start files.
+any shard of a split GGUF, context `128k`, `256k`, or `1M`, and generate the start files. Each
+model's Setting page can change that context later with the same sizes.
 A split set must have every shard beside the chosen file. For Qwen4, the start config points
 `--ple-gguf` at the shard that holds the PLE table.
 

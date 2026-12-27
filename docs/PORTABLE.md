@@ -89,15 +89,19 @@ The other cores are separate programs:
 A Qwen4 GGUF needs `q4-lite`. The shape comments live in
 `engine/include/strata/core/geometries/*.hpp`.
 
-A core whose start fields include mmproj can also compile the `vision` core. The Compile page
-shows **Also compile vision** for those cores. `OFF` is the default and compiles only the model
-core. `ON` also writes `BUILD-vision.bat`, and running the model BUILD bat compiles the picture
-reader if `<output>\engines\vision\strata-vision.exe` is missing. You can still pick `vision` on the
-Compile page and run `BUILD-vision.bat` by itself.
+Flash-Next and Qwen4 pictures go through `strata-vision`. Those cores can also compile the
+`vision` core. The Compile page shows **Also compile vision** for them. `OFF` is the default
+and compiles only the model core. `ON` also writes `BUILD-vision.bat`, and running the model
+BUILD bat compiles the picture reader if `<output>\engines\vision\strata-vision.exe` is missing.
+You can still pick `vision` on the Compile page and run `BUILD-vision.bat` by itself.
 
-If a start profile sets an mmproj path and the picture reader is missing, the Start check names
-`BUILD-vision.bat`, writes that bat when needed, and asks you to run it. Text-only start does
-not need the picture reader.
+If a Flash-Next or Qwen4 start profile sets an mmproj path and the picture reader is missing,
+the Start check names `BUILD-vision.bat`, writes that bat when needed, and asks you to run it.
+Text-only start does not need the picture reader.
+
+Muse-Glimmer, NemoChonk, and DeepSeek-V4.1 read pictures in their own engine with `--mmproj`.
+Inkling, Hy4-Flash, and Ling-3.2-Air take the picture file as `--vision FILE`. Those starts do
+not need `strata-vision`.
 
 ## Compile options
 
@@ -108,7 +112,7 @@ not need the picture reader.
 | Visual Studio | 2022. The BUILD bat calls `vcvars64.bat` from Build Tools or Community. |
 | Build type | Release, the optimized engine. |
 | Build tests | `OFF` builds only the engine program. `ON` also builds the engine test suite. |
-| Also compile vision | Shown for a core that can use mmproj. `OFF` compiles only that core. `ON` also compiles the picture reader. |
+| Also compile vision | Shown for Flash-Next and Qwen4. `OFF` compiles only that core. `ON` also compiles the picture reader. |
 
 The CMake flags for the chosen core are added by the generator. You do not type them.
 
@@ -162,9 +166,24 @@ folders into the output directory when they are missing there.
 
 The profile app does not download a model. If the path is missing, start generation stops.
 
-Context `32k` is 32768 tokens. Context `128k` is 131072 tokens (1K = 1024).
+Context `32k` is 32768 tokens. Context `256k` is 262144 tokens. Context `1M` is 1048576 tokens
+(1K = 1024). The Start page and each model's Setting page take those sizes, or a token count.
 
-Default engine args for a non-Qwen4 file:
+Each startable core writes the flags its own launcher takes. The Start page and each model's
+Setting page name that launcher.
+
+| Core | Launcher | Model flag | Context | Pictures |
+| --- | --- | --- | --- | --- |
+| `flash-next` | `strata.exe` | `--native` | `--max-context` | bare `--vision`, plus `strata-vision` |
+| `q4-lite` | `strata.exe` | Qwen4 pack flags | `--max-context` | bare `--vision`, plus `strata-vision` |
+| `inkling` | `strata-inkling.exe` | `--native` | `--max-context` | `--vision FILE` |
+| `hy4` | `strata-hy4.exe` | `--native` | `--max-context` | `--vision FILE` |
+| `ling32` | `strata-ling32.exe` | `--model` | `--ctx` | `--vision FILE` |
+| `nemochonk` | `strata-nemochonk.exe` | `--model` | `--ctx` | `--mmproj` |
+| `glimmer` | `strata-glimmer.exe` | `--model` | `--ctx` | `--mmproj` and `--vision-mode` |
+| `dsv41` | `strata-dsv41.exe` | `--model` | `--max-context` | `--mmproj` and `--vision-mode` |
+
+Flash-Next still starts with:
 
 ```
 --native <model-path> --max-context <tokens> --prefill auto
@@ -172,6 +191,11 @@ Default engine args for a non-Qwen4 file:
 
 `--serve` is added by a model's start bats. Do not put `--serve` in the JSON `args`. The Chat
 host starts `serve/server.py` with that model's `config.json` when the page selects the model.
+The Models list and the Setting page show the launcher for that model. Load fields follow the
+launcher: KV choices, Prefill, and the picture flags are the ones that program takes. MTP stays
+on that Load page for Qwen4 and NemoChonk, and a choice of off, auto, or on is stored for the
+next load. Context on the Setting page accepts `256K`, `1M`, or a token count and writes that
+launcher's context flag (`--ctx` or `--max-context`).
 
 For a Qwen4 GGUF, start generation runs the local split, pack, expert-profile, and optional MTP
 runtime tools. Those outputs stay under `<output>\models\<label>\prepare`. A split GGUF may be given
@@ -211,7 +235,7 @@ compile settings only:
 - `<output>\engines\<core>\BUILD.json` exists
 - geometry, program, CUDA arch, and vision reader match the start profile
 - the required exe files are present
-- the picture reader is required only when vision is on and an mmproj path is set
+- the picture reader is required only for Flash-Next or Qwen4 when vision is on and an mmproj path is set
 - if that reader is missing, the check writes `BUILD-vision.bat` and asks you to run it
 
 It does not open the model. A mismatch blocks start-script generation and names the compile
