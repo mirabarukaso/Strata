@@ -120,7 +120,7 @@ Allowed files: `CONFIG.bat`, `profile-configuration/`.
 
 Must stay: output directory outside the repo. Compile uses CUDA 13.5 and Visual Studio 2022. Generated `BUILD-*.bat` stays gitignored. `profile-configuration/settings.json` and `profile-configuration/config.log` stay gitignored.
 
-Rebase check: CONFIG still finds 64-bit Python 3.10+. Catalog cores still match engines this tree can build. If official adds a CUDA core that portable should expose, stop and ask before widening catalog scope.
+Rebase check: CONFIG still finds 64-bit Python 3.10+. Catalog cores still match engines this tree can build. `hy4` is the Hy4-Flash 1.0 `.strata` engine. `hy4-flash` is the Hy4.1 GGUF engine. If official adds another CUDA core that portable should expose, stop and ask before widening catalog scope.
 
 ## Compile and start artifacts
 

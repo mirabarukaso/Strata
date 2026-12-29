@@ -5,8 +5,8 @@ This list is for the `portable` branch. Default behaviour stays the same while
 
 The spec is [PORTABLE.md](PORTABLE.md). The cover is [README.md](../README.md).
 The rebase skill is [`.cursor/skills/portable-build/SKILL.md`](../.cursor/skills/portable-build/SKILL.md).
-Checked on 2026-12-25. This tree is rebased onto official `main` 0.2.42 / engine 0.1.94
-(`64056e7d`). Engine sources match that official commit.
+Checked on 2026-12-30. This tree is rebased onto official `main` 0.2.45 / engine 0.1.97
+(`233fe3b3`). Engine sources match that official commit.
 
 The portable start path is a copyable output folder outside the repo. It does not call `setup.py`.
 
@@ -52,4 +52,7 @@ from `README.official.md`.
 Follow [`.cursor/skills/portable-build/SKILL.md`](../.cursor/skills/portable-build/SKILL.md).
 If `main` updates the official cover, put that new text in `README.official.md` and keep the
 portable `README.md`. Re-apply the path patches listed in [PORTABLE.md](PORTABLE.md#rebase-onto-main).
-The current official baseline is 0.2.42 / engine 0.1.94 (`64056e7d`).
+The current official baseline is 0.2.45 / engine 0.1.97 (`233fe3b3`).
+Keep the portable page, allow a new official engine after a constraint check, and keep writes
+inside gitignored repo files or the outside output directory. Hy4.1 GGUF uses `hy4-flash`.
+Hy4-Flash 1.0 `.strata` stays on `hy4`.

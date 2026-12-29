@@ -461,6 +461,7 @@ class Store:
         mmproj = str(
             vision.get("mmproj")
             or _arg_value(args, "--mmproj")
+            or _arg_value(args, "--vision-shard")
             or _vision_file_arg(args)
             or profile.get("mmproj")
             or ""
@@ -477,7 +478,7 @@ class Store:
             vision_mode = "gpu"
         return {
             "context": _context_from_args(args) or _parse_context_or_none(profile.get("context")),
-            "kv": str(_arg_value(args, "--kv") or profile.get("kv") or ""),
+            "kv": _display_kv(launch["core"], str(_arg_value(args, "--kv") or profile.get("kv") or "")),
             "prefill": str(_arg_value(args, "--prefill") or ""),
             "spec": _int_or_none(spec) if spec not in (None, "") else _int_or_none(cfg.get("qwen4_mtp_spec")),
             "mtp": _mtp_setting(cfg, profile, args, launch["core"]),
@@ -512,6 +513,7 @@ class Store:
         if "context" in raw:
             args = _drop_arg(args, "--max-context")
             args = _drop_arg(args, "--ctx")
+            args = _drop_arg(args, "--context")
             if raw.get("context") in (None, ""):
                 profile["context"] = ""
             else:
@@ -522,7 +524,8 @@ class Store:
             kv = str(raw.get("kv") or "").strip()
             if kv and launch["kv_choices"] and kv not in launch["kv_choices"]:
                 raise ValueError(f"{launch['program']} does not take --kv {kv}")
-            args = _set_arg(args, "--kv", kv) if kv else _drop_arg(args, "--kv")
+            mapped = "q8_0" if launch["core"] == "hy4-flash" and kv == "int8" else kv
+            args = _set_arg(args, "--kv", mapped) if mapped else _drop_arg(args, "--kv")
             profile["kv"] = kv
         if "prefill" in raw and launch["prefill"]:
             prefill = str(raw.get("prefill") or "").strip()
@@ -554,6 +557,7 @@ class Store:
             vision_mode = "gpu"
         args = _drop_arg(args, "--vision")
         args = _drop_arg(args, "--mmproj")
+        args = _drop_arg(args, "--vision-shard")
         args = _drop_arg(args, "--vision-mode")
         args = _drop_arg(args, "--vision-device")
         args = _drop_arg(args, "--vision-reader")
@@ -594,6 +598,8 @@ class Store:
                     args += ["--vision-reader", "cpu" if vision_mode == "cpu" else "gpu"]
                 elif launch["core"] == "ling32":
                     args += ["--vision-device", "cpu" if vision_mode == "cpu" else "gpu"]
+            elif style == "shard":
+                args += ["--vision-shard", mmproj, "--vision-mode", "cpu" if vision_mode == "cpu" else "gpu"]
             profile["mmproj"] = mmproj
             profile["vision"] = "cpu" if vision_mode == "cpu" else "gpu"
         else:
@@ -1068,6 +1074,7 @@ _LAUNCH = {
     "q4-lite": {"program": "strata", "context_flag": "--max-context", "prefill": True, "vision_style": "reader", "kv_choices": ("", "int8", "fp16", "fp8", "k8v4", "q4_0"), "fields": ("context", "kv", "prefill", "mmproj", "vision", "mtp", "spec", "chat_template")},
     "inkling": {"program": "strata-inkling", "context_flag": "--max-context", "prefill": False, "vision_style": "file", "kv_choices": ("", "auto", "fp16", "fp8", "k8v8", "k8v4"), "fields": ("context", "kv", "mmproj", "vision", "chat_template")},
     "hy4": {"program": "strata-hy4", "context_flag": "--max-context", "prefill": False, "vision_style": "file", "kv_choices": ("", "auto", "fp16", "q8", "int8"), "fields": ("context", "kv", "mmproj", "vision", "chat_template")},
+    "hy4-flash": {"program": "strata-hy4", "context_flag": "--context", "prefill": False, "vision_style": "shard", "kv_choices": ("", "int8", "fp16"), "fields": ("context", "kv", "mmproj", "vision", "chat_template")},
     "ling32": {"program": "strata-ling32", "context_flag": "--ctx", "prefill": False, "vision_style": "file", "kv_choices": (), "fields": ("context", "mmproj", "vision", "chat_template")},
     "nemochonk": {"program": "strata-nemochonk", "context_flag": "--ctx", "prefill": False, "vision_style": "mmproj", "kv_choices": ("", "bf16", "q8_0", "q4_0"), "fields": ("context", "kv", "mmproj", "vision", "mtp", "chat_template")},
     "glimmer": {"program": "strata-glimmer", "context_flag": "--ctx", "prefill": False, "vision_style": "mmproj", "kv_choices": ("", "auto", "fp16", "q8_0", "q5_0", "q4_0", "q4_1", "nvfp4"), "fields": ("context", "kv", "mmproj", "vision", "chat_template")},
@@ -1165,6 +1172,12 @@ def _launch_info(cfg: dict, profile: dict, home: Path | None = None) -> dict:
     }
 
 
+def _display_kv(core: str, kv: str) -> str:
+    if core == "hy4-flash" and kv in ("q8_0", "q8"):
+        return "int8"
+    return kv
+
+
 def _vision_file_arg(args) -> str:
     value = _arg_value(args, "--vision")
     return str(value) if value else ""
@@ -1173,7 +1186,7 @@ def _vision_file_arg(args) -> str:
 def _has_pictures(cfg: dict, args) -> bool:
     if isinstance(cfg.get("vision"), dict) and cfg["vision"].get("mmproj"):
         return True
-    if _arg_value(args, "--mmproj"):
+    if _arg_value(args, "--mmproj") or _arg_value(args, "--vision-shard"):
         return True
     vision = _arg_value(args, "--vision")
     if vision and str(vision).strip().lower() not in ("off", "none", "0", "false", "no"):
@@ -1184,7 +1197,7 @@ def _has_pictures(cfg: dict, args) -> bool:
 def _context_from_args(args) -> int | None:
     if not isinstance(args, list):
         return None
-    for flag in ("--max-context", "--ctx"):
+    for flag in ("--max-context", "--ctx", "--context"):
         for index, item in enumerate(args):
             if item == flag and index + 1 < len(args):
                 try:

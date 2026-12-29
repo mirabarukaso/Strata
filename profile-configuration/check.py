@@ -13,7 +13,7 @@ if str(HERE) not in sys.path:
 from catalog import engine, startable_ids, uses_picture_reader  # noqa: E402
 
 ARCH_CORES = {
-    "hy_v4_flash": "hy4",
+    "hy_v4_flash": "hy4-flash",
     "inkling2": "inkling",
     "inkling2_loop": "inkling",
     "inkling2_loop_text": "inkling",
@@ -37,6 +37,13 @@ QWEN4EXP_SHAPES = {
     (4096, 512, 60): "q4-big",
     (4096, 512, 61): "q4-big",
 }
+
+
+def _hy4_strata_path(path: Path) -> bool:
+    if path.is_dir():
+        return any(path.glob("Hy4-Flash-SQ-*.strata"))
+    name = path.name.lower()
+    return path.suffix.lower() == ".strata" and "hy4" in name and "engram" not in name and "vision" not in name
 
 
 def list_staged_cores(dist: Path) -> list[str]:
@@ -68,12 +75,17 @@ def detect_model_core(model_path: str | Path) -> dict:
     raw = str(model_path or "").strip()
     if not raw:
         return {"core": None, "architecture": "", "note": ""}
+    named = Path(raw)
+    if _hy4_strata_path(named):
+        return {"core": "hy4", "architecture": "hy4flash", "note": "This model is a Hy4-Flash .strata pack. Use hy4."}
     try:
         from generate import gguf_metadata, resolve_model
 
         model = resolve_model(Path(raw))
     except Exception as exc:  # noqa: BLE001
         return {"core": None, "architecture": "", "note": str(exc)}
+    if _hy4_strata_path(model):
+        return {"core": "hy4", "architecture": "hy4flash", "note": "This model is a Hy4-Flash .strata pack. Use hy4."}
     if model.suffix.lower() != ".gguf":
         return {"core": None, "architecture": "", "note": ""}
     try:

@@ -81,6 +81,7 @@ class PortableProfiles(unittest.TestCase):
             "vision",
             "inkling",
             "hy4",
+            "hy4-flash",
             "ling32",
             "nemochonk",
             "glimmer",
@@ -121,6 +122,12 @@ class PortableProfiles(unittest.TestCase):
         self.assertIn("kv", catalog.engine("nemochonk")["start_fields"])
         self.assertIn("mtp", catalog.engine("nemochonk")["start_fields"])
         self.assertEqual(catalog.engine("hy4")["arch"], "hy4flash")
+        self.assertEqual(catalog.engine("hy4-flash")["arch"], "hy4-flash")
+        self.assertEqual(catalog.engine("hy4-flash")["program"], "strata-hy4")
+        self.assertEqual(catalog.launch_of("hy4-flash")["context_flag"], "--context")
+        self.assertEqual(catalog.launch_of("hy4-flash")["vision_style"], "shard")
+        self.assertIn("int8", catalog.start_choices("hy4-flash")["kv"])
+        self.assertNotIn("q8_0", catalog.start_choices("hy4-flash")["kv"])
         self.assertEqual(catalog.engine("inkling")["arch"], "inkling2_loop")
         self.assertIn("Qwen4-35B-A3B", catalog.engine("q4-lite")["summary"])
         self.assertIn("122B-A10B", catalog.engine("q4-mid")["summary"])
@@ -678,6 +685,97 @@ class PortableProfiles(unittest.TestCase):
                     self.assertNotIn("nemochonk_vision", cfg)
                     problems = check.check_core(dist, {**profile, "core": core})
                     self.assertFalse(any("BUILD-vision.bat" in line for line in problems), problems)
+
+    def test_hy4_flash_start_keeps_pack_in_the_output_folder(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            folder = root / "models"
+            folder.mkdir()
+            model = folder / "Hy4.1-flash-Q4_K_M.gguf"
+            engram = folder / "ngram.gguf"
+            dfly = folder / "dfly-Q8_0.gguf"
+            mmproj = folder / "mmproj-hy4.gguf"
+            _write_gguf(model, ("blk.0.attn_q.weight",), {"general.architecture": "hy_v4_flash"})
+            engram.write_bytes(b"engram")
+            dfly.write_bytes(b"dfly")
+            mmproj.write_bytes(b"mmproj")
+            dist = root / "dist"
+            _plant_core(dist, "hy4-flash")
+            detected = check.detect_model_core(model)
+            self.assertEqual(detected["core"], "hy4-flash")
+            strata = folder / "Hy4-Flash-SQ-64.strata"
+            strata.write_bytes(b"strata")
+            self.assertEqual(check.detect_model_core(strata)["core"], "hy4")
+
+            def fake_extract(model_path, dest):
+                tok = Path(dest) / "tokenizer"
+                tok.mkdir(parents=True, exist_ok=True)
+                (tok / "vocab.json").write_text("{}", encoding="utf-8")
+                return tok
+
+            def fake_runtime(dist_path):
+                Path(dist_path).mkdir(parents=True, exist_ok=True)
+                (Path(dist_path) / "release").mkdir(exist_ok=True)
+                (Path(dist_path) / "config").mkdir(exist_ok=True)
+
+            profile = {
+                **catalog.start_defaults("hy4-flash"),
+                "model": str(model),
+                "label": "hy41",
+                "context": "128k",
+                "kv": "int8",
+                "mmproj": str(mmproj),
+                "vision": "gpu",
+                "cuda_arch": "75",
+            }
+            with mock.patch.object(generate, "extract_tokenizer", side_effect=fake_extract), \
+                    mock.patch.object(generate, "ensure_runtime", side_effect=fake_runtime), \
+                    mock.patch.object(generate, "save_profile"):
+                generate.write_start_files(dist, profile)
+            home = dist / "models" / "hy41"
+            cfg = json.loads((home / "config.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["exe"], "engines/hy4-flash/strata-hy4.exe")
+            self.assertEqual(cfg["portable_core"], "hy4-flash")
+            self.assertEqual(cfg["arch"], "hy4-flash")
+            self.assertIn("--native", cfg["args"])
+            self.assertIn("--engram", cfg["args"])
+            self.assertEqual(cfg["args"][cfg["args"].index("--engram") + 1], str(engram.resolve()))
+            self.assertEqual(cfg["args"][cfg["args"].index("--pack") + 1], "models/hy41/pack")
+            self.assertEqual(cfg["args"][cfg["args"].index("--context") + 1], "131072")
+            self.assertEqual(cfg["args"][cfg["args"].index("--kv") + 1], "q8_0")
+            self.assertEqual(cfg["args"][cfg["args"].index("--draft-model") + 1], str(dfly.resolve()))
+            self.assertEqual(cfg["args"][cfg["args"].index("--vision-shard") + 1], str(mmproj.resolve()))
+            self.assertTrue((home / "pack" / "tokenizer" / "vocab.json").is_file())
+            self.assertTrue((home / "sessions").is_dir())
+            self.assertFalse((folder / "pack").exists())
+            start = (home / "START.bat").read_text(encoding="utf-8")
+            self.assertIn(r"engines\hy4-flash\strata-hy4.exe", start)
+            self.assertNotIn("setup.py", start)
+            with mock.patch.object(generate, "checkout_root", return_value=root), \
+                    mock.patch.object(generate, "default_dist", return_value=dist), \
+                    mock.patch.object(generate, "save_profile"):
+                bat = generate.write_build_bat("hy4-flash", {"cuda_arch": "75"})
+            text = bat.read_text(encoding="utf-8")
+            self.assertEqual(bat.name, "BUILD-hy4-flash.bat")
+            self.assertIn("STRATA_BUILD_HY4_FLASH=ON", text)
+            self.assertIn("STRATA_BUILD_HY4=OFF", text)
+            official = (REPO / "terminal" / "strata_control" / "hy4_flash.py").read_text(encoding="utf-8")
+            self.assertIn('beside = model.parent / "pack"', official)
+
+    def test_ensure_runtime_refreshes_copied_runtime(self):
+        with tempfile.TemporaryDirectory() as raw:
+            dist = Path(raw) / "out"
+            (dist / "serve").mkdir(parents=True)
+            (dist / "serve" / "server.py").write_text("stale", encoding="utf-8")
+            (dist / "serve" / "web").mkdir()
+            (dist / "serve" / "web" / "index.html").write_text("old official", encoding="utf-8")
+            with mock.patch.object(generate, "ensure_uv_venv"):
+                generate.ensure_runtime(dist)
+            copied = (dist / "serve" / "server.py").read_text(encoding="utf-8")
+            self.assertNotEqual(copied, "stale")
+            self.assertIn("def ", copied)
+            self.assertFalse((dist / "serve" / "web").exists())
+            self.assertTrue((REPO / "terminal" / "serve" / "web" / "index.html").is_file())
 
 
 if __name__ == "__main__":

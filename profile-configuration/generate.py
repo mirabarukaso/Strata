@@ -295,13 +295,10 @@ def ensure_runtime(dist: Path) -> None:
     terminal = checkout_root() / "terminal"
     dist.mkdir(parents=True, exist_ok=True)
     for name in ("serve", "strata_control", "tools", "data"):
-        target = dist / name
-        if not target.exists():
-            copy_runtime_tree(terminal / name, target)
+        copy_runtime_tree(terminal / name, dist / name)
     drop_copied_web(dist)
     req = dist / "requirements.txt"
-    if not req.is_file():
-        shutil.copy2(terminal / "requirements.txt", req)
+    shutil.copy2(terminal / "requirements.txt", req)
     for folder in ("config", "release", "models", "state", "cache/pip", "cache/uv", "tmp"):
         (dist / folder).mkdir(parents=True, exist_ok=True)
     ensure_uv_venv(dist, req)
@@ -708,6 +705,41 @@ def write_model_bats(
     return {"start": start, "engine": engine_bat, "offline": offline}
 
 
+def hy4_flash_home_dirs(dist: Path, label: str) -> tuple[Path, Path]:
+    home = model_home(dist, label)
+    pack = home / "pack"
+    sessions = home / "sessions"
+    pack.mkdir(parents=True, exist_ok=True)
+    sessions.mkdir(parents=True, exist_ok=True)
+    return pack, sessions
+
+
+def hy4_flash_engram(model: Path) -> Path | None:
+    shards = gguf_shards(model) if model.suffix.lower() == ".gguf" else [model]
+    if len(shards) >= 2:
+        return None
+    found = find_beside(model, ("ngram.gguf", "Hy4.1-flash-Engram.gguf", "engram.gguf"))
+    if found is not None:
+        return found
+    hits = [
+        path.resolve()
+        for path in sorted(model.parent.glob("*.gguf"))
+        if path.resolve() != model.resolve() and "engram" in path.name.lower() and "mmproj" not in path.name.lower()
+    ]
+    return hits[0] if len(hits) == 1 else None
+
+
+def hy4_flash_dfly(model: Path) -> Path | None:
+    return find_beside(
+        model,
+        (
+            "Hy4.1-flash-DFly2.1-Q8_0.gguf",
+            "dfly-Hy4.1-flash-Q8_0.gguf",
+            "dfly-Q8_0.gguf",
+        ),
+    )
+
+
 def core_engine_args(
     *,
     core: str,
@@ -716,13 +748,13 @@ def core_engine_args(
     context: int,
     vision: str,
     mmproj: Path | None,
+    dist: Path | None = None,
+    label: str = "",
 ) -> list[str]:
     launch = launch_of(core)
     args = [launch["model_flag"], str(model), launch["context_flag"], str(context)]
     args += [str(item) for item in launch["extra_args"]]
     kv = str(profile.get("kv") or launch["default_kv"] or "").strip()
-    if kv and launch["kv_choices"]:
-        args += ["--kv", kv]
     pictures = vision != "off" and mmproj is not None
     style = launch["vision_style"]
     if core == "hy4":
@@ -732,6 +764,30 @@ def core_engine_args(
                 f"Hy4-Flash needs Hy4-Flash-Engram-Q8.strata beside {model.name}."
             )
         args[2:2] = ["--engram", str(engram)]
+    if core == "hy4-flash":
+        if dist is None or not label:
+            raise RuntimeError("Hy4.1 start needs the output directory and the model label.")
+        pack, sessions = hy4_flash_home_dirs(dist, label)
+        engram = hy4_flash_engram(model)
+        insert = []
+        if engram is not None:
+            insert += ["--engram", str(engram)]
+        insert += ["--pack", rel_if_inside(pack, dist), "--session-cache-dir", rel_if_inside(sessions, dist)]
+        args[2:2] = insert
+        if kv == "int8":
+            args += ["--kv", "q8_0"]
+        elif kv:
+            args += ["--kv", kv]
+        dfly = hy4_flash_dfly(model)
+        if dfly is not None:
+            args += ["--draft", "dfly", "--draft-model", str(dfly)]
+        else:
+            args += ["--draft", "off"]
+        if pictures:
+            args += ["--vision-shard", str(mmproj), "--vision-mode", "cpu" if vision == "cpu" else "gpu"]
+        return args
+    if kv and launch["kv_choices"]:
+        args += ["--kv", kv]
     if core == "dsv41":
         engram = find_beside(
             model,
@@ -868,6 +924,8 @@ def build_start_config(
             context=context,
             vision=vision,
             mmproj=mmproj,
+            dist=dist,
+            label=label,
         )
         engine_args = list(args)
         cfg = {
@@ -997,6 +1055,12 @@ def write_start_files(dist: Path, profile: dict) -> dict:
     tokenizer = extract_tokenizer(model, home)
     if template:
         shutil.copy2(template, tokenizer / "chat_template.jinja")
+    if str(profile.get("core") or "") == "hy4-flash":
+        pack, _sessions = hy4_flash_home_dirs(dist, label)
+        pack_tok = pack / "tokenizer"
+        if pack_tok.exists():
+            shutil.rmtree(pack_tok)
+        shutil.copytree(tokenizer, pack_tok)
 
     prepared = None
     if spec["qwen4"] and model.suffix.lower() == ".gguf":

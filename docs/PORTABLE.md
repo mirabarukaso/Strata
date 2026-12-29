@@ -4,8 +4,8 @@ This page is the spec for the `portable` branch. The cover page is [README.md](.
 The file-level change list is [PORTABLE_CHANGES.md](PORTABLE_CHANGES.md). Official install docs
 stay on [INSTALL.md](INSTALL.md) and [SOURCE_INSTALL.md](SOURCE_INSTALL.md).
 
-Checked on 2026-12-25. The tree is rebased onto official `main` 0.2.42 / engine 0.1.94
-(`64056e7d`). Engine sources match that official commit. Model support follows official `main`.
+Checked on 2026-12-30. The tree is rebased onto official `main` 0.2.45 / engine 0.1.97
+(`233fe3b3`). Engine sources match that official commit. Model support follows official `main`.
 
 The branch keeps a source checkout, locally built engine cores, and a copyable output folder
 outside the repo. It does not ship the Tauri app or the NSIS installer, and it does not run `setup.py`.
@@ -80,7 +80,8 @@ The other cores are separate programs:
 
 - `vision` (`strata-vision`)
 - `inkling` (`strata-inkling`)
-- `hy4` (`strata-hy4`)
+- `hy4` (`strata-hy4`, Hy4-Flash 1.0 `.strata`)
+- `hy4-flash` (`strata-hy4`, Hy4.1-Flash GGUF; staged in `engines/hy4-flash`)
 - `ling32` (`strata-ling32`)
 - `nemochonk` (`strata-nemochonk`)
 - `glimmer` (`strata-glimmer`)
@@ -100,8 +101,8 @@ the Start check names `BUILD-vision.bat`, writes that bat when needed, and asks 
 Text-only start does not need the picture reader.
 
 Muse-Glimmer, NemoChonk, and DeepSeek-V4.1 read pictures in their own engine with `--mmproj`.
-Inkling, Hy4-Flash, and Ling-3.2-Air take the picture file as `--vision FILE`. Those starts do
-not need `strata-vision`.
+Inkling, Hy4-Flash 1.0, and Ling-3.2-Air take the picture file as `--vision FILE`. Hy4.1-Flash
+takes `--vision-shard`. Those starts do not need `strata-vision`.
 
 ## Compile options
 
@@ -187,6 +188,7 @@ Setting page name that launcher.
 | `q4-lite` | `strata.exe` | Qwen4 pack flags | `--max-context` | bare `--vision`, plus `strata-vision` |
 | `inkling` | `strata-inkling.exe` | `--native` | `--max-context` | `--vision FILE` |
 | `hy4` | `strata-hy4.exe` | `--native` | `--max-context` | `--vision FILE` |
+| `hy4-flash` | `strata-hy4.exe` in `engines/hy4-flash` | `--native` | `--context` | `--vision-shard` |
 | `ling32` | `strata-ling32.exe` | `--model` | `--ctx` | `--vision FILE` |
 | `nemochonk` | `strata-nemochonk.exe` | `--model` | `--ctx` | `--mmproj` |
 | `glimmer` | `strata-glimmer.exe` | `--model` | `--ctx` | `--mmproj` and `--vision-mode` |
@@ -204,7 +206,14 @@ The Models list and the Setting page show the launcher for that model. Load fiel
 launcher: KV choices, Prefill, and the picture flags are the ones that program takes. MTP stays
 on that Load page for Qwen4 and NemoChonk, and a choice of off, auto, or on is stored for the
 next load. Context on the Setting page accepts `256K`, `1M`, or a token count and writes that
-launcher's context flag (`--ctx` or `--max-context`).
+launcher's context flag (`--ctx`, `--max-context`, or `--context`).
+
+A Hy4-Flash 1.0 `.strata` start uses core `hy4` and reads `Hy4-Flash-Engram-Q8.strata` beside
+the model. A Hy4.1-Flash GGUF uses core `hy4-flash`. That start writes `--native`, `--pack`,
+`--context`, and `--kv` when KV is set. `--engram`, DFly, and mmproj are added only when those
+files already sit beside the model. Pack, tokenizer, and session cache stay under
+`<output>\models\<label>\`. Nothing is written beside the model, and nothing is downloaded.
+Start picks `engines/<core>/` from the core name. It does not guess the core from `strata-hy4.exe`.
 
 For a Qwen4 GGUF, start generation runs the local split, pack, expert-profile, and optional MTP
 runtime tools. Those outputs stay under `<output>\models\<label>\prepare`. A split GGUF may be given
@@ -350,9 +359,25 @@ Recorded during planning, then used for this branch.
 
 ## Rebase onto `main`
 
-This tree is rebased onto official `main` 0.2.42 / engine 0.1.94 (`64056e7d`).
+This tree is rebased onto official `main` 0.2.45 / engine 0.1.97 (`233fe3b3`).
 Replay later rebases with [`.cursor/skills/portable-build/SKILL.md`](../.cursor/skills/portable-build/SKILL.md)
 and the module list in [`.cursor/skills/portable-build/modules.md`](../.cursor/skills/portable-build/modules.md).
+
+Keep these checks on every later rebase:
+
+- Chat, Models, API, and Settings stay on the portable page. Do not reconnect the official
+  desktop app or official `terminal/serve/web`.
+- A new official engine or model path may be added. After that, re-check the portable
+  constraints.
+- Unset `STRATA_PORTABLE_ROOT` keeps the official defaults.
+- Writes stay in gitignored generated files, or in the user-chosen output directory outside
+  the repo.
+- Model files stay read-only. Do not write `pack/` beside a model, AppData, or the user cache.
+  Do not call `setup.py`. Do not restore `START-HERE.bat` or `UPDATE.bat`.
+- Output `START.bat` opens the portable page. Each model's `START.bat` uses the engine
+  `--serve` line protocol. The output directory keeps no official `serve/web` copy.
+- Stop and ask if a constraint is broken, official code rewrites a path function, or a new
+  feature must change portable start semantics.
 
 1. Keep `README.official.md` as the official cover. If `main` changed `README.md`, copy that
    new text into `README.official.md`. Keep this branch's portable `README.md`.

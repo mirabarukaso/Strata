@@ -6,13 +6,16 @@ and it is not the official installer.
 
 ## Official alignment
 
-Checked on 2026-12-25. This branch is rebased onto official [`Niko1221/Strata`](https://github.com/Niko1221/Strata)
-`main` **0.2.42** / engine **0.1.94** (`64056e7d`, 2026-12-24). A fresh fetch of official `main`
-is still that commit. Engine sources under `engine/`, `include/`, `metal/`, and `sycl/` match
-official `main`. Portable changes are the path root, `CONFIG`, and the output-folder start.
+Checked on 2026-12-30. This branch is rebased onto official [`Niko1221/Strata`](https://github.com/Niko1221/Strata)
+`main` **0.2.45** / engine **0.1.97** (`233fe3b3`, 2026-12-30). Engine sources under `engine/`,
+`include/`, `metal/`, and `sycl/` match official `main`. Portable changes are the path root,
+`CONFIG`, and the output-folder start.
 
 Model support follows official `main`. NemoChonk uses the Ultra / Compact `.strata` packs and the
-ISTA-DASLab GSQ-RCO GGUFs. Start generation uses the official tokenizer rules.
+ISTA-DASLab GSQ-RCO GGUFs. Hy4-Flash 1.0 still uses the `.strata` core `hy4`. Hy4.1-Flash GGUF
+uses the core `hy4-flash`. Start generation uses the official tokenizer rules. Chat, Models,
+API, and Settings stay on the portable page. Later rebases keep that page, may add a new official
+engine, and re-check the write rules in [docs/PORTABLE.md](docs/PORTABLE.md#rebase-onto-main).
 
 The official cover of `main` is kept as [README.official.md](README.official.md). Translations of that
 cover stay in [docs/lang/](docs/lang/).

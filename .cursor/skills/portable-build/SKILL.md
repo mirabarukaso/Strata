@@ -7,8 +7,8 @@ description: Guides portable-branch builds, path patches, and rebases onto offic
 
 Use this skill for the `portable` branch. The official product stays on `main`. Portable keeps a source checkout, locally built CUDA cores, and a copyable output folder outside the repo.
 
-Current official baseline: `Niko1221/Strata` `main` 0.2.42 / engine 0.1.94 (`64056e7d`).
-Last alignment check: 2026-12-25. Official `main` was still that commit. Engine sources matched it.
+Current official baseline: `Niko1221/Strata` `main` 0.2.45 / engine 0.1.97 (`233fe3b3`).
+Last alignment check: 2026-12-30. Official `main` was that commit. Engine sources matched it.
 
 Read [modules.md](modules.md) before editing a listed file or resolving a rebase conflict.
 
@@ -33,6 +33,19 @@ Read [modules.md](modules.md) before editing a listed file or resolving a rebase
 - Each `CONFIG.bat` run replaces `profile-configuration/config.log`.
 
 Official cover text lives in `README.official.md`. Portable `README.md` is the portable cover. Do not rewrite `docs/lang/`.
+
+## Standing rebase direction
+
+Keep these checks on every later rebase:
+
+- Stay decoupled from the official desktop app and official `terminal/serve/web`. Chat, Models, API, and Settings use `profile-configuration/web` and `portable_host.py`.
+- A new official engine or model path may be added. After it is added, re-check the portable constraints.
+- Unset `STRATA_PORTABLE_ROOT` keeps every official default.
+- Writes stay in gitignored generated files in the repo, or in a user-chosen output directory outside the repo.
+- Model files stay read-only. Do not write `pack/` beside a model. Do not write `%APPDATA%`, `%LOCALAPPDATA%`, or the user cache. Do not call `setup.py`. Do not restore `START-HERE.bat` or `UPDATE.bat`.
+- The output `START.bat` opens the portable page. Each model's `START.bat` uses the engine `--serve` line protocol. The output directory keeps no official `serve/web` copy.
+- Hy4-Flash 1.0 `.strata` stays on core `hy4`. Hy4.1-Flash GGUF uses core `hy4-flash`. Start chooses the program from the core, not from the exe file name. Hy4.1 pack, tokenizer, and session cache stay under `<output>/models/<label>/`.
+- Stop and ask if a constraint is broken, official code rewrites a path function, or a new feature must change portable start semantics.
 
 ## When editing portable code
 
@@ -94,6 +107,7 @@ Confirm:
 - empty mmproj does not require vision
 - missing vision with mmproj writes `BUILD-vision.bat` for Flash-Next and Qwen4
 - glimmer start writes `--model` and `--mmproj`, nemochonk start writes `--model` and `--ctx`, flash-next start writes `--native`
+- a Hy4.1 GGUF selects `hy4-flash`, a Hy4 `.strata` pack selects `hy4`, and Hy4.1 start writes `--pack` under `models/<label>/pack` without creating `pack/` beside the model
 - Models and Setting show the launcher program for each model
 - Setting Load shows MTP only for Qwen4 and NemoChonk, and a chosen MTP value stays stored
 - Setting context accepts 256K, 1M, or a token count and writes --ctx or --max-context
