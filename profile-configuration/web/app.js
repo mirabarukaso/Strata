@@ -14,7 +14,9 @@ const state = {
   modelsKey: "",
   chatsKey: "",
   context: null,
-  effort: "low",
+  effort: "default",
+  thinkingModes: null,
+  confirmDelete: null,
   settingsSection: "environment",
   modelSettingsSection: "load",
   statsView: {},
@@ -43,6 +45,7 @@ const ICONS = {
   edit: '<svg class="icon" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4z"/></svg>',
   retry: '<svg class="icon" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.7M4 5v5h5"/></svg>',
   fork: '<svg class="icon" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M8 7.5 12 16M16 7.5 12 16"/></svg>',
+  confirm: '<svg class="icon confirm-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17.5 19 7.5"/></svg>',
 };
 
 async function api(path, options) {
@@ -612,23 +615,94 @@ async function refreshContext() {
   }
 }
 
+function thinkingLabel(level) {
+  return (level && level.label) || "";
+}
+
+function renderThinkingChoices(modes, current) {
+  const levels = (modes && modes.levels && modes.levels.length)
+    ? modes.levels
+    : [
+        { id: "default", label: "Default" },
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Med" },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "XHigh" },
+      ];
+  const effort = current || "default";
+  $("reason-menu").innerHTML = levels
+    .map((level) => `<button type="button" data-effort="${escapeText(level.id)}">${escapeText(thinkingLabel(level))}</button>`)
+    .join("");
+  $("ms-effort").innerHTML = levels
+    .map((level) => `<option value="${escapeText(level.id)}">${escapeText(thinkingLabel(level))}</option>`)
+    .join("");
+  if (![...$("ms-effort").options].some((opt) => opt.value === effort)) {
+    $("ms-effort").insertAdjacentHTML("beforeend", `<option value="${escapeText(effort)}">${escapeText(effort)}</option>`);
+  }
+  $("ms-effort").value = effort;
+  const picked = levels.find((level) => level.id === effort);
+  $("reason-label").textContent = !effort || effort === "default" ? "" : thinkingLabel(picked) || effort;
+  $("reason-menu").querySelectorAll("[data-effort]").forEach((btn) => {
+    btn.setAttribute("aria-current", btn.dataset.effort === effort ? "true" : "false");
+  });
+}
+
 async function refreshEffort() {
   const label = chatModel() || settingsModel();
   if (!label) {
-    state.effort = "low";
+    state.effort = "default";
+    state.thinkingModes = null;
     $("reason-label").textContent = "";
     return;
   }
   try {
     const defaults = await api("/api/defaults/" + label);
-    state.effort = defaults.reasoning_effort || "low";
+    state.effort = defaults.reasoning_effort || "default";
+    state.thinkingModes = await api("/api/thinking-modes/" + label);
   } catch (err) {
-    state.effort = "low";
+    state.effort = "default";
+    state.thinkingModes = null;
   }
-  $("reason-label").textContent = state.effort === "low" ? "" : state.effort;
-  $("reason-menu").querySelectorAll("[data-effort]").forEach((btn) => {
-    btn.setAttribute("aria-current", btn.dataset.effort === state.effort ? "true" : "false");
-  });
+  renderThinkingChoices(state.thinkingModes, state.effort);
+}
+
+function clearConfirmDelete() {
+  const pending = state.confirmDelete;
+  if (!pending) return;
+  if (pending.timer) clearTimeout(pending.timer);
+  if (pending.button && pending.button.isConnected) {
+    pending.button.innerHTML = pending.idle;
+    pending.button.classList.remove("confirm-del");
+    if (pending.title) pending.button.title = pending.title;
+    else pending.button.removeAttribute("title");
+    if (pending.label) pending.button.setAttribute("aria-label", pending.label);
+    else pending.button.removeAttribute("aria-label");
+  }
+  state.confirmDelete = null;
+}
+
+function armConfirmDelete(button, key) {
+  if (state.confirmDelete && state.confirmDelete.key === key) {
+    clearConfirmDelete();
+    return true;
+  }
+  clearConfirmDelete();
+  const title = button.title || "";
+  const label = button.getAttribute("aria-label") || "";
+  const idle = button.innerHTML;
+  button.innerHTML = ICONS.confirm;
+  button.classList.add("confirm-del");
+  button.title = "Confirm delete";
+  button.setAttribute("aria-label", "Confirm delete");
+  state.confirmDelete = {
+    key,
+    button,
+    idle,
+    title,
+    label,
+    timer: setTimeout(clearConfirmDelete, 3000),
+  };
+  return false;
 }
 
 async function refresh() {
@@ -796,7 +870,7 @@ function markLoadField(id, on) {
 function fillModelSettings(defaults, load) {
   $("ms-system").value = defaults.system_prompt || "";
   $("ms-budget").value = defaults.reasoning_budget_tokens ?? "";
-  $("ms-effort").value = defaults.reasoning_effort || "low";
+  $("ms-effort").value = defaults.reasoning_effort || "default";
   const sampling = defaults.sampling || {};
   $("ms-temp").value = sampling.temperature ?? "";
   $("ms-top-p").value = sampling.top_p ?? "";
@@ -809,7 +883,7 @@ function fillModelSettings(defaults, load) {
   $("ms-max").value = defaults.max_output_tokens ?? "";
   $("ms-seed").value = sampling.seed ?? "";
   $("ms-stop").value = (sampling.stop || []).join("\n");
-  const fields = (load && load.fields) || ["context", "kv", "prefill", "mmproj", "vision", "mtp", "spec"];
+  const fields = (load && load.fields) || ["context", "kv", "prefill", "mmproj", "vision", "mtp", "spec", "chat_template"];
   $("ms-launcher").textContent = load && load.launcher
     ? (load.program || "engine") + " · " + load.launcher
     : "The engine program this model starts.";
@@ -818,6 +892,8 @@ function fillModelSettings(defaults, load) {
   markLoadField("ms-mmproj-field", fields.includes("mmproj"));
   markLoadField("ms-mmproj-path-field", fields.includes("mmproj"));
   markLoadField("ms-vision-field", fields.includes("vision"));
+  markLoadField("ms-template-field", fields.includes("chat_template"));
+  $("ms-template").value = (load && load.chat_template) || "";
   fillKvChoices(load);
   $("ms-context").value = load && load.context ? formatContext(load.context) : "";
   $("ms-prefill").value = (load && load.prefill) || "";
@@ -843,6 +919,7 @@ async function fillModelSettingsPage() {
   $("model-settings-note").textContent = "";
   const data = await api("/api/model-settings/" + label);
   fillModelSettings(data.chat || {}, data.load || {});
+  renderThinkingChoices(data.thinking || state.thinkingModes, (data.chat && data.chat.reasoning_effort) || "default");
   showModelSettingsSection(state.modelSettingsSection);
 }
 
@@ -951,7 +1028,7 @@ function chatParamsBody(defaults) {
   return {
     system_prompt: (defaults && defaults.system_prompt) || "",
     reasoning_budget_tokens: $("qp-budget").value,
-    reasoning_effort: (defaults && defaults.reasoning_effort) || "low",
+    reasoning_effort: (defaults && defaults.reasoning_effort) || "default",
     max_output_tokens: $("qp-max").value,
     sampling,
   };
@@ -992,6 +1069,7 @@ function modelLoadBody() {
     vision: $("ms-mmproj-on").checked ? $("ms-vision").value : "off",
     mtp: $("ms-mtp").value,
     spec: $("ms-spec").value,
+    chat_template: $("ms-template").value,
   };
 }
 
@@ -1313,7 +1391,7 @@ async function boot() {
     const label = chatModel() || settingsModel();
     if (!label) return;
     const defaults = await api("/api/defaults/" + label);
-    defaults.reasoning_effort = btn.dataset.effort;
+    defaults.reasoning_effort = btn.dataset.effort || "default";
     await api("/api/defaults/" + label, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -1358,6 +1436,63 @@ async function boot() {
       send();
     }
   };
+  const hideAttachHistory = () => {
+    $("attach-history").hidden = true;
+    $("attach-history-btn").setAttribute("aria-expanded", "false");
+  };
+  $("attach-btn").onclick = (event) => {
+    event.stopPropagation();
+    $("attach-menu").hidden = !$("attach-menu").hidden;
+    hideAttachHistory();
+  };
+  $("attach-pick").onclick = async (event) => {
+    event.stopPropagation();
+    $("attach-menu").hidden = true;
+    hideAttachHistory();
+    try {
+      const data = await api("/api/pick-attachments", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      (data.files || []).forEach((item) => state.attachments.push(item));
+      renderAttach();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+  $("attach-history-btn").onclick = async (event) => {
+    event.stopPropagation();
+    if (!$("attach-history").hidden) {
+      hideAttachHistory();
+      return;
+    }
+    try {
+      const data = await api("/api/upload-history");
+      const files = data.files || [];
+      $("attach-history").hidden = false;
+      $("attach-history-btn").setAttribute("aria-expanded", "true");
+      $("attach-history").innerHTML = files.length
+        ? files.map((item) => `<button type="button" data-history-path="${escapeText(item.path)}" title="${escapeText(item.path)}">${escapeText(item.name || item.path)}</button>`).join("")
+        : '<p class="quiet">No recent files.</p>';
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+  $("attach-history").onclick = async (event) => {
+    const btn = event.target.closest("[data-history-path]");
+    if (!btn) return;
+    event.stopPropagation();
+    try {
+      const saved = await api("/api/attachments/from-path", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: btn.dataset.historyPath }),
+      });
+      state.attachments.push(saved);
+      renderAttach();
+      $("attach-menu").hidden = true;
+      hideAttachHistory();
+    } catch (err) {
+      alert(err.message === "file is no longer available" ? "That file is no longer available." : err.message);
+    }
+  };
   $("file-input").onchange = async (event) => {
     try {
       await addFiles(event.target.files);
@@ -1370,6 +1505,8 @@ async function boot() {
     const remove = event.target.closest("[data-att-remove]");
     if (remove) {
       event.preventDefault();
+      event.stopPropagation();
+      if (!armConfirmDelete(remove, "att:" + remove.dataset.attRemove)) return;
       await removePendingAttachment(remove.dataset.attRemove);
       return;
     }
@@ -1412,6 +1549,8 @@ async function boot() {
     const del = event.target.closest("[data-del]");
     const row = event.target.closest(".chat-list-row");
     if (del) {
+      event.stopPropagation();
+      if (!armConfirmDelete(del, "chat:" + del.dataset.del)) return;
       await api("/api/chats/" + del.dataset.del, { method: "DELETE" });
       if (state.chat && state.chat.id === del.dataset.del) state.chat = null;
       await refresh();
@@ -1484,6 +1623,8 @@ async function boot() {
   $("mcp-servers").onclick = async (event) => {
     const btn = event.target.closest("[data-mcp-del]");
     if (!btn) return;
+    event.stopPropagation();
+    if (!armConfirmDelete(btn, "mcp:" + btn.dataset.mcpDel)) return;
     const servers = Object.assign({}, (state.tools && state.tools.mcp_servers) || {});
     delete servers[btn.dataset.mcpDel];
     state.tools.mcp_servers = servers;
@@ -1542,6 +1683,8 @@ async function boot() {
   $("skills-list").onclick = async (event) => {
     const btn = event.target.closest("[data-skill-del]");
     if (!btn) return;
+    event.stopPropagation();
+    if (!armConfirmDelete(btn, "skill:" + btn.dataset.skillDel)) return;
     state.skills = state.skills.filter((item) => item.id !== btn.dataset.skillDel);
     await saveSkills();
   };
@@ -1555,17 +1698,23 @@ async function boot() {
     if ($("chat-params").hidden) openChatParams().catch((err) => alert(err.message));
     else closeChatParams().catch((err) => alert(err.message));
   };
-  $("chat-params").addEventListener("focusout", (event) => {
-    const next = event.relatedTarget;
-    if (next && ($("chat-params").contains(next) || next === $("loaded-model") || next === $("model-status"))) return;
-    closeChatParams().catch((err) => alert(err.message));
-  });
   document.addEventListener("click", (event) => {
     if (!event.target.closest(".gauge-wrap")) $("gauge-panel").hidden = true;
     if (!event.target.closest(".reason-wrap")) $("reason-menu").hidden = true;
-    if (!$("chat-params").hidden && !event.target.closest(".model-chip-wrap") && event.target !== $("model-status")) {
+    if (!event.target.closest(".attach-wrap")) {
+      $("attach-menu").hidden = true;
+      $("attach-history").hidden = true;
+      $("attach-history-btn").setAttribute("aria-expanded", "false");
+    }
+    if (state.confirmDelete && event.target.closest("[data-del], [data-att-remove], [data-mcp-del], [data-skill-del]") !== state.confirmDelete.button) {
+      clearConfirmDelete();
+    }
+    if (!$("chat-params").hidden && !event.target.closest(".model-chip-wrap") && event.target !== $("model-status") && !event.target.closest("#chat-params")) {
       closeChatParams().catch((err) => alert(err.message));
     }
+  });
+  document.addEventListener("focusin", (event) => {
+    if (state.confirmDelete && event.target !== state.confirmDelete.button) clearConfirmDelete();
   });
   await refresh();
   await refreshEffort();

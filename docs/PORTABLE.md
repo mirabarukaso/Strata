@@ -138,13 +138,22 @@ The CMake flags for the chosen core are added by the generator. You do not type 
    the Chat page. A Chat turn sends that model's system prompt, then that turn's files, then
    that turn's text. Edit a user message in its bubble. Thinking stays collapsed until opened.
    Chat renders markdown tables and KaTeX formulas. Chat font size is on the Chat page.
-   Click the loaded model name to change Chat and Sampling values; leaving the panel saves them.
+   Click the loaded model name to change Chat and Sampling values; leaving the panel by clicking
+   outside it saves them. Clicking empty space inside the panel keeps it open.
    Temperature, Top P, and Top K default to 1, 0.95, and 20. Other Chat, Sampling, and Load
-   fields use the model default when left empty. Chat history stays in `<output>\chats`
+   fields use the model default when left empty. Chat thinking can stay on Default, which
+   leaves the model default, or pick a level from the current chat template. A template that
+   names token lengths shows those lengths; otherwise the menu shows the level names only.
+   The attach button can choose files on this PC. History opens a second list beside that
+   menu with the last 10 chosen paths. A missing file is reported as no longer available.
+   Deleting a chat, a pending attachment, an MCP server, or a skill shows a red confirm
+   icon, then deletes on the second click. Chat history stays in `<output>\chats`
    and is shared across models. While a reply streams, the live chat stays in memory and
    is written to disk about once a second, then again when the reply ends. Chat shows a context ring and live tok/s. A model that has Chat decode
    stats shows its average tok/s left of Loading or Loaded. Each model's Setting page changes
-   load options, mmproj, context, Chat, and Sampling. Settings uses Environment, Display, Tools,
+   load options, mmproj, context, an optional chat template path, Chat, and Sampling. An empty
+   chat template path restores the default template. The Load page shows that path only when
+   the launcher reads a chat template. Settings uses Environment, Display, Tools,
    Skills, and About. About shows page version 1.0.0 and links to the GitHub repo and the
    portable docs. Environment can change the default port and LAN access; those take effect on the
    next `START.bat`. The API page shows `http://127.0.0.1:<port>/inference/v1`. That page can
@@ -216,7 +225,8 @@ text-only start. Set the mmproj path to write the vision section, and start gene
 writes `START-TEXT.bat` plus its engine and offline copies. Those text bats keep the same
 context and other start fields, and they do not load mmproj, so they use less VRAM.
 A chat template next to the model is copied into that model's tokenizer folder. A GGUF extract
-already writes that file when the model carries a template.
+already writes that file when the model carries a template. The model's Setting Load page can
+replace that file with another template path, or clear the path to restore the default.
 
 A GGUF can yield a tokenizer with `terminal/tools/strata_tokenizer.py`. Chat needs
 `tokenizer/vocab.json`. A non-GGUF file needs that tokenizer already present. Start generation

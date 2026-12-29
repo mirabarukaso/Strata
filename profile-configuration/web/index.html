@@ -115,6 +115,11 @@
                 <label for="ms-spec">Speculative tokens</label>
                 <input id="ms-spec" type="number" min="1" placeholder="Model default">
               </div>
+              <div class="field" id="ms-template-field" data-search="chat template jinja">
+                <label for="ms-template">Chat template</label>
+                <input id="ms-template" type="text" placeholder="Empty uses the default template">
+                <p class="help">Paste a chat template file path. Leave empty to use the model default. A loaded model reloads after you save this.</p>
+              </div>
             </div>
             <div class="settings-section" data-section="chat" hidden>
               <div class="field" data-search="system prompt">
@@ -129,9 +134,11 @@
               <div class="field" data-search="thinking effort">
                 <label for="ms-effort">Thinking</label>
                 <select id="ms-effort">
-                  <option value="low">low</option>
-                  <option value="medium">medium</option>
-                  <option value="high">high</option>
+                  <option value="default">Default</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Med</option>
+                  <option value="high">High</option>
+                  <option value="xhigh">XHigh</option>
                 </select>
               </div>
               <div class="field" data-search="max output">
@@ -243,10 +250,19 @@
           <div id="attach-row" class="attach-row"></div>
           <textarea id="composer" rows="2" maxlength="32000" placeholder="Type a message..."></textarea>
           <div class="composer-bar">
-            <label class="round-key" title="Attach files">
-              <svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            <div class="attach-wrap">
+              <button type="button" id="attach-btn" class="round-key" title="Attach files" aria-label="Attach files">
+                <svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+              <div id="attach-menu" class="attach-menu" hidden>
+                <button type="button" id="attach-pick">Choose files</button>
+                <div class="attach-history-wrap">
+                  <button type="button" id="attach-history-btn" aria-haspopup="true" aria-expanded="false">History<span class="attach-caret" aria-hidden="true">›</span></button>
+                  <div id="attach-history" class="attach-history" hidden></div>
+                </div>
+              </div>
               <input id="file-input" type="file" multiple hidden>
-            </label>
+            </div>
             <div class="composer-end">
               <div class="gauge-wrap">
                 <button type="button" id="gauge" class="ctx-dial" aria-label="Context usage" aria-expanded="false">
@@ -293,9 +309,11 @@
                   <span id="reason-label"></span>
                 </button>
                 <div id="reason-menu" class="reason-menu" hidden>
+                  <button type="button" data-effort="default">Default</button>
                   <button type="button" data-effort="low">Low</button>
-                  <button type="button" data-effort="medium">Medium</button>
+                  <button type="button" data-effort="medium">Med</button>
                   <button type="button" data-effort="high">High</button>
+                  <button type="button" data-effort="xhigh">XHigh</button>
                 </div>
               </div>
               <button type="button" id="stop-btn" class="round-key stop" hidden title="Stop">

@@ -53,8 +53,8 @@ code, .mono { font-family: var(--font-mono); }
 .chat-list-row[data-current="true"] { background: var(--surface-selected); }
 .chat-list-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; background: transparent; text-align: left; padding: 8px 8px 8px 10px; color: var(--fg-muted); font-size: 13px; }
 .chat-list-row[data-current="true"] .chat-list-title { color: var(--fg); font-weight: 550; }
-.chat-list-more { opacity: 0; border: 0; background: transparent; color: var(--fg-muted); width: 24px; }
-.chat-list-row:hover .chat-list-more { opacity: 1; }
+.chat-list-more { opacity: 0; border: 0; background: transparent; color: var(--fg-muted); min-width: 24px; padding: 0 6px; }
+.chat-list-row:hover .chat-list-more, .chat-list-more.confirm-del { opacity: 1; }
 .nav-foot { border-top: 1px solid var(--line-divider); padding-top: 10px; }
 .stage { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--surface-page); position: relative; }
 .page { flex: 1; min-height: 0; overflow: auto; width: min(100%, 72rem); margin: 0 auto; padding: 36px 40px 32px; }
@@ -124,7 +124,7 @@ code, .mono { font-family: var(--font-mono); }
 .actions button:hover { color: var(--fg); background: var(--surface-muted); }
 .chat-composer { margin: 0 0 16px; border: 1px solid var(--line); border-radius: 24px; background: var(--surface-raised); padding: 12px 12px 10px; box-shadow: var(--shadow-soft); }
 #composer { display: block; width: 100%; min-height: 48px; max-height: 40vh; border: 0; resize: none; outline: none; background: transparent; padding: 4px 8px; }
-.composer-bar, .composer-end, .reason-wrap, .gauge-wrap { display: flex; align-items: center; gap: 6px; }
+.composer-bar, .composer-end, .reason-wrap, .gauge-wrap, .attach-wrap { display: flex; align-items: center; gap: 6px; }
 .composer-bar { justify-content: space-between; margin-top: 8px; }
 .round-key, .send, .ctx-dial { width: 32px; height: 32px; border: 0; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; background: var(--surface-raised); box-shadow: var(--shadow-key); color: var(--fg); }
 .round-key:hover, .ctx-dial:hover { background: var(--surface-muted); }
@@ -143,7 +143,21 @@ code, .mono { font-family: var(--font-mono); }
 .reason-btn:hover { background: var(--surface-muted); }
 .reason-menu, .gauge-panel { position: absolute; right: 0; bottom: 40px; background: var(--surface-raised); border: 1px solid var(--line); border-radius: 12px; padding: 8px; box-shadow: var(--shadow-soft); z-index: 6; }
 .reason-wrap, .gauge-wrap { position: relative; }
-.reason-menu { width: 160px; display: grid; gap: 2px; }
+.reason-menu { width: 200px; display: grid; gap: 2px; }
+.attach-wrap { position: relative; }
+.attach-menu { position: absolute; left: 0; bottom: 40px; width: 180px; display: grid; gap: 2px; background: var(--surface-raised); border: 1px solid var(--line); border-radius: 12px; padding: 8px; box-shadow: var(--shadow-soft); z-index: 7; overflow: visible; }
+.attach-menu > button, .attach-history-wrap > button { display: flex; align-items: center; justify-content: space-between; width: 100%; border: 0; background: transparent; text-align: left; padding: 8px; border-radius: 8px; }
+.attach-menu > button:hover, .attach-history-wrap > button:hover, .attach-history-wrap > button[aria-expanded="true"] { background: var(--surface-muted); }
+.attach-history-wrap { position: relative; }
+.attach-caret { color: var(--fg-muted); font-size: 16px; line-height: 1; }
+.attach-history { position: absolute; left: calc(100% + 6px); bottom: 0; width: 260px; display: grid; gap: 2px; max-height: 240px; overflow: auto; background: var(--surface-raised); border: 1px solid var(--line); border-radius: 12px; padding: 8px; box-shadow: var(--shadow-soft); z-index: 8; }
+.attach-history button { display: block; width: 100%; border: 0; background: transparent; text-align: left; padding: 8px; border-radius: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.attach-history button:hover { background: var(--surface-muted); }
+.attach-history .quiet { margin: 0; padding: 6px 8px; }
+.confirm-del { color: var(--danger) !important; }
+.confirm-del .confirm-icon { display: block; width: 14px; height: 14px; margin: 0 auto; }
+.chat-list-more.confirm-del, .att-remove.confirm-del { display: inline-flex; align-items: center; justify-content: center; }
+.btn.confirm-del { min-width: 36px; padding: 6px 8px; }
 .reason-menu button { display: block; width: 100%; border: 0; background: transparent; text-align: left; padding: 8px; border-radius: 8px; }
 .reason-menu button:hover, .reason-menu button[aria-current="true"] { background: var(--surface-muted); }
 .ctx-dial { padding: 0; box-shadow: none; background: transparent; }
@@ -182,6 +196,7 @@ code, .mono { font-family: var(--font-mono); }
 .att-card .att-name { padding: 6px 8px; font-size: 12px; color: var(--fg-muted); }
 .att-card pre { margin: 0; max-height: 180px; overflow: auto; padding: 8px; font-size: 12px; white-space: pre-wrap; }
 .att-remove { position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; border: 0; border-radius: 999px; background: rgb(0 0 0 / 0.65); color: #fff; line-height: 22px; padding: 0; }
+.att-remove.confirm-del { background: rgb(0 0 0 / 0.75); }
 .drop-mask { position: absolute; inset: 12px; border: 1px dashed var(--line); border-radius: 16px; background: rgb(0 0 0 / 0.55); display: flex; align-items: center; justify-content: center; z-index: 8; color: var(--fg); font-weight: 600; }
 .preview-layer { position: absolute; inset: 0; z-index: 20; background: rgb(0 0 0 / 0.88); display: flex; align-items: center; justify-content: center; padding: 48px 20px 20px; }
 .preview-close { position: absolute; top: 12px; right: 12px; width: 32px; height: 32px; border: 0; border-radius: 999px; background: var(--surface-raised); color: var(--fg); font-size: 22px; line-height: 32px; }

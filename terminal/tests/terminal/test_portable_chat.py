@@ -521,3 +521,99 @@ class PortableChatStore(unittest.TestCase):
             nemo_cfg = json.loads((nemo / "config.json").read_text(encoding="utf-8"))
             self.assertEqual(nemo_cfg["args"][nemo_cfg["args"].index("--mtp") + 1], "1")
             self.assertEqual(json.loads((nemo / "profile.json").read_text(encoding="utf-8"))["mtp"], "on")
+
+    def test_thinking_modes_default_effort_and_template_parse(self):
+        qwen = (REPO / "terminal" / "tests" / "data" / "qwen4" / "chat_template.jinja").read_text(encoding="utf-8")
+        parsed = portable_store.parse_thinking_modes(qwen)
+        ids = [item["id"] for item in parsed["levels"]]
+        self.assertEqual(ids[0], "default")
+        self.assertIn("low", ids)
+        self.assertIn("high", ids)
+        self.assertIn("xhigh", ids)
+        self.assertIn("off", ids)
+        self.assertNotIn("image", ids)
+        self.assertTrue(all(item["tokens"] is None for item in parsed["levels"]))
+        custom = portable_store.parse_thinking_modes(
+            "{%- set reasoning_effort = reasoning_effort | default('high') -%}\n"
+            "{%- if reasoning_effort not in ('low', 'medium', 'high', 'xhigh') -%}\n"
+            "{%- set budget_map = {'low': 1024, 'medium': 4096, 'high': 8192} -%}\n"
+        )
+        by_id = {item["id"]: item for item in custom["levels"]}
+        self.assertEqual(custom["default"], "high")
+        self.assertEqual(by_id["low"]["tokens"], 1024)
+        self.assertEqual(by_id["medium"]["label"], "Med · 4096")
+        self.assertTrue(by_id["xhigh"]["unlimited"])
+        self.assertIn("unlimited", by_id["xhigh"]["label"])
+        fallback = portable_store.parse_thinking_modes("no effort here")
+        self.assertEqual([item["id"] for item in fallback["levels"]], ["default", "low", "medium", "high", "xhigh"])
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            home = root / "models" / "alpha"
+            (home / "tokenizer").mkdir(parents=True)
+            (home / "config.json").write_text("{}", encoding="utf-8")
+            (home / "tokenizer" / "chat_template.jinja").write_text(qwen, encoding="utf-8")
+            runtime = portable_host.Runtime(root)
+            saved = runtime.store.save_defaults("alpha", {"reasoning_effort": "default"})
+            self.assertEqual(saved["reasoning_effort"], "default")
+            body = runtime.apply_defaults({"messages": [{"role": "user", "content": "hi"}]}, "alpha")
+            self.assertNotIn("reasoning_effort", body)
+            runtime.store.save_defaults("alpha", {"reasoning_effort": "low"})
+            kept = runtime.apply_defaults({"messages": [{"role": "user", "content": "hi"}]}, "alpha")
+            self.assertEqual(kept["reasoning_effort"], "low")
+            modes = runtime.store.thinking_modes("alpha")
+            self.assertIn("xhigh", [item["id"] for item in modes["levels"]])
+
+    def test_load_chat_template_and_upload_history(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            home = root / "models" / "alpha"
+            (home / "tokenizer").mkdir(parents=True)
+            (home / "config.json").write_text(
+                json.dumps({"portable_core": "flash-next", "args": ["--max-context", "8192"]}),
+                encoding="utf-8",
+            )
+            (home / "profile.json").write_text(json.dumps({"core": "flash-next", "model": str(root / "model.gguf")}), encoding="utf-8")
+            default_template = home / "tokenizer" / "chat_template.jinja"
+            default_template.write_text("default-template", encoding="utf-8")
+            custom = root / "custom.jinja"
+            custom.write_text("custom-template", encoding="utf-8")
+            store = portable_store.Store(root)
+            load = store.load_model_settings("alpha")
+            self.assertIn("chat_template", load["fields"])
+            saved = store.save_model_settings("alpha", {"chat_template": str(custom), "load_mmproj": False})
+            self.assertEqual(saved["chat_template"], str(custom.resolve()))
+            self.assertEqual(default_template.read_text(encoding="utf-8"), "custom-template")
+            cleared = store.save_model_settings("alpha", {"chat_template": "", "load_mmproj": False})
+            self.assertEqual(cleared["chat_template"], "")
+            self.assertEqual(default_template.read_text(encoding="utf-8"), "default-template")
+            note = root / "note.txt"
+            note.write_text("hello", encoding="utf-8")
+            store.remember_upload_path(note)
+            attached = store.attach_from_history(str(note))
+            self.assertEqual(attached["name"], "note.txt")
+            note.unlink()
+            with self.assertRaises(FileNotFoundError):
+                store.attach_from_history(str(note))
+            for index in range(12):
+                path = root / f"f{index}.txt"
+                path.write_text(str(index), encoding="utf-8")
+                store.remember_upload_path(path)
+            self.assertEqual(len(store.upload_history()), 10)
+            self.assertEqual(store.upload_history()[0]["name"], "f11.txt")
+            page = (PROFILE / "web" / "index.html").read_text(encoding="utf-8")
+            script = (PROFILE / "web" / "app.js").read_text(encoding="utf-8")
+            self.assertIn("ms-template", page)
+            self.assertIn("data-effort=\"default\"", page)
+            self.assertIn("attach-history", page)
+            self.assertIn("attach-history-wrap", page)
+            self.assertIn("/api/thinking-modes/", script)
+            self.assertIn("/api/pick-attachments", script)
+            self.assertIn("/api/attachments/from-path", script)
+            self.assertIn("armConfirmDelete", script)
+            self.assertIn("confirm-icon", script)
+            self.assertIn("That file is no longer available.", script)
+            self.assertNotIn('chat-params").addEventListener("focusout"', script)
+            host = (PROFILE / "portable_host.py").read_text(encoding="utf-8")
+            self.assertIn("/api/thinking-modes/", host)
+            self.assertIn("/api/upload-history", host)
+            self.assertIn("file is no longer available", host)

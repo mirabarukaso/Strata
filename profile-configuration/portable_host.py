@@ -690,7 +690,8 @@ class Runtime:
                 out[key] = value
         if "reasoning_budget_tokens" not in out and defaults.get("reasoning_budget_tokens") is not None:
             out["reasoning_budget_tokens"] = defaults["reasoning_budget_tokens"]
-        if "reasoning_effort" not in out and defaults.get("reasoning_effort"):
+        effort = str(defaults.get("reasoning_effort") or "").strip().lower()
+        if "reasoning_effort" not in out and effort and effort != "default":
             out["reasoning_effort"] = defaults["reasoning_effort"]
         if "max_tokens" not in out and defaults.get("max_output_tokens"):
             out["max_tokens"] = defaults["max_output_tokens"]
@@ -859,7 +860,10 @@ class Runtime:
         if load is not None:
             before = dict(settings)
             settings = self.store.save_model_settings(label, load)
-            reload = any(before.get(key) != settings.get(key) for key in ("context", "kv", "prefill", "spec", "mtp", "mmproj", "load_mmproj", "vision"))
+            reload = any(
+                before.get(key) != settings.get(key)
+                for key in ("context", "kv", "prefill", "spec", "mtp", "mmproj", "load_mmproj", "vision", "chat_template")
+            )
         if reload and self.loaded == label:
             self.unload()
             self.load_model(label)
@@ -879,14 +883,47 @@ class Runtime:
         raise FileNotFoundError("serve frontend is missing")
 
     def template_path(self, label: str) -> Path:
-        home = self.store.model_home(label)
-        for candidate in (home / "tokenizer" / "chat_template.jinja", home / "chat_template.jinja"):
-            if candidate.is_file():
-                return candidate
         fallback = self.serve_parent() / "serve" / "chat_template.jinja"
-        if fallback.is_file():
-            return fallback
+        found = self.store.template_file(label, fallback)
+        if found is not None:
+            return found
         raise FileNotFoundError(f"chat template is missing for {label}")
+
+    def thinking_modes(self, label: str) -> dict:
+        try:
+            fallback = self.serve_parent() / "serve" / "chat_template.jinja"
+        except FileNotFoundError:
+            fallback = None
+        return self.store.thinking_modes(label, fallback)
+
+    def pick_attachment_paths(self) -> list[str]:
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError("this Python cannot open a file dialog") from exc
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            root.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        try:
+            chosen = filedialog.askopenfilenames(parent=root, title="Attach files")
+        finally:
+            root.destroy()
+        return [str(Path(item).resolve()) for item in chosen or ()]
+
+    def attach_picked_files(self, paths: list[str]) -> list[dict]:
+        saved = []
+        for raw in paths:
+            path = Path(raw)
+            if not path.is_file():
+                continue
+            item = self.store.save_attachment(path.name, path.read_bytes())
+            self.store.remember_upload_path(path)
+            saved.append(self.store.public_attachment(item))
+        return saved
 
     def render_chat_template(self, label: str, messages: list, tools=None, add_generation_prompt: bool = True) -> str:
         parent = str(self.serve_parent())
@@ -1247,8 +1284,14 @@ class Handler(BaseHTTPRequestHandler):
                     "label": label,
                     "chat": host.store.load_defaults(label),
                     "load": host.store.load_model_settings(label),
+                    "thinking": host.thinking_modes(label),
                 },
             )
+        if path.startswith("/api/thinking-modes/"):
+            label = path.split("/")[3]
+            return self._json(200, host.thinking_modes(label))
+        if path == "/api/upload-history":
+            return self._json(200, {"files": host.store.upload_history()})
         if path == "/api/ui":
             return self._json(200, host.store.ui())
         if path == "/api/tools":
@@ -1323,6 +1366,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/attachments":
             name = unquote(self.headers.get("X-Filename") or "file")
             saved = host.store.save_attachment(name, self._read_bytes())
+            return self._json(200, host.store.public_attachment(saved))
+        if path == "/api/pick-attachments":
+            paths = host.pick_attachment_paths()
+            return self._json(200, {"files": host.attach_picked_files(paths)})
+        if path == "/api/attachments/from-path":
+            body = self._read_json()
+            try:
+                saved = host.store.attach_from_history(str(body.get("path") or ""))
+            except FileNotFoundError:
+                return self._json(410, {"error": "file is no longer available"})
             return self._json(200, host.store.public_attachment(saved))
         parts = path.strip("/").split("/")
         if len(parts) >= 3 and parts[0] == "api" and parts[1] == "chats":

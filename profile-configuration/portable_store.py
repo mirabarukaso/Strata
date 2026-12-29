@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import secrets
+import shutil
 import threading
 import time
 import uuid
@@ -26,10 +28,25 @@ DEFAULT_SAMPLING = {
 DEFAULT_CHAT = {
     "system_prompt": DEFAULT_SYSTEM_PROMPT,
     "reasoning_budget_tokens": None,
-    "reasoning_effort": "low",
+    "reasoning_effort": "default",
     "max_output_tokens": None,
     "sampling": dict(DEFAULT_SAMPLING),
 }
+THINKING_FALLBACK = ("low", "medium", "high", "xhigh")
+THINKING_KNOWN = {"off", "no_think", "minimal", "low", "medium", "high", "xhigh"}
+THINKING_LABELS = {
+    "default": "Default",
+    "off": "Off",
+    "none": "Off",
+    "no_think": "Off",
+    "low": "Low",
+    "medium": "Med",
+    "med": "Med",
+    "high": "High",
+    "xhigh": "XHigh",
+    "max": "XHigh",
+}
+UPLOAD_HISTORY_LIMIT = 10
 UI_DEFAULTS = {
     "font_size": "m",
     "max_width": 760,
@@ -121,6 +138,119 @@ def default_chat_settings() -> dict:
     }
 
 
+def _effort_id(word: str) -> str:
+    key = str(word or "").strip().lower().replace("-", "").replace("_", "").replace(" ", "")
+    if key == "med":
+        return "medium"
+    if key == "none":
+        return "off"
+    if key == "nothink":
+        return "no_think"
+    if key == "max":
+        return "xhigh"
+    return key
+
+
+def _level_label(level_id: str, tokens, unlimited: bool) -> str:
+    name = THINKING_LABELS.get(level_id, level_id)
+    if unlimited:
+        return f"{name} · unlimited"
+    if tokens is not None:
+        return f"{name} · {tokens}"
+    return name
+
+
+def fallback_thinking_modes() -> dict:
+    levels = [{"id": "default", "label": "Default", "tokens": None, "unlimited": False}]
+    for level_id in THINKING_FALLBACK:
+        levels.append({"id": level_id, "label": THINKING_LABELS[level_id], "tokens": None, "unlimited": False})
+    return {"default": "", "levels": levels}
+
+
+def parse_thinking_modes(text: str) -> dict:
+    source = str(text or "")
+    found: list[str] = []
+
+    def add(word: str) -> None:
+        level_id = _effort_id(word)
+        if level_id in THINKING_KNOWN and level_id not in found:
+            found.append(level_id)
+
+    for match in re.finditer(
+        r"reasoning_effort[^.\n]{0,80}not in\s*[\(\[]([^\)\]]+)[\)\]]",
+        source,
+        re.I,
+    ):
+        for word in re.findall(r"['\"]([A-Za-z0-9_\-]+)['\"]", match.group(1)):
+            add(word)
+    for match in re.finditer(
+        r"Supported (?:efforts|types) are ([^.'\"]+)",
+        source,
+        re.I,
+    ):
+        for word in re.findall(r"[A-Za-z][A-Za-z0-9_\-]*", match.group(1)):
+            if word.lower() not in ("and", "or", "default"):
+                add(word)
+    for match in re.finditer(r"effort_map\s*=\s*\{([^}]+)\}", source):
+        for word in re.findall(r"['\"]([A-Za-z0-9_\-]+)['\"]\s*:", match.group(1)):
+            add(word)
+    budgets: dict[str, int] = {}
+    for match in re.finditer(
+        r"['\"](low|medium|med|high|xhigh|max|minimal)['\"]\s*:\s*(\d+)(?!\.\d)",
+        source,
+        re.I,
+    ):
+        tokens = int(match.group(2))
+        if tokens >= 128:
+            budgets[_effort_id(match.group(1))] = tokens
+    unlimited_words = set()
+    if re.search(r"xhigh.{0,40}(unlimited|no limit|不限)", source, re.I | re.S):
+        unlimited_words.add("xhigh")
+    default_word = ""
+    for pattern in (
+        r"reasoning_effort\s*\|\s*default\(\s*['\"]([^'\"]+)['\"]",
+        r"reasoning_effort[^\n]{0,40}default\(\s*['\"]([^'\"]+)['\"]",
+        r"_default_reasoning_effort\s*=\s*['\"]([^'\"]+)['\"]",
+        r"reasoning_effort is not none else ['\"]([^'\"]+)['\"]",
+    ):
+        hit = re.search(pattern, source, re.I)
+        if hit:
+            default_word = _effort_id(hit.group(1))
+            break
+    if not found:
+        return fallback_thinking_modes()
+    order = ("off", "no_think", "low", "medium", "high", "xhigh")
+    found.sort(key=lambda item: order.index(item) if item in order else 50)
+    has_budget = bool(budgets)
+    levels = [{"id": "default", "label": "Default", "tokens": None, "unlimited": False}]
+    for level_id in found:
+        tokens = budgets.get(level_id)
+        unlimited = level_id in unlimited_words or (level_id == "xhigh" and has_budget and tokens is None)
+        levels.append(
+            {
+                "id": level_id,
+                "label": _level_label(level_id, tokens, unlimited),
+                "tokens": tokens,
+                "unlimited": unlimited,
+            }
+        )
+    return {"default": default_word, "levels": levels}
+
+
+def find_model_chat_template(model: Path) -> Path | None:
+    if not model:
+        return None
+    path = Path(model)
+    for candidate in (
+        path.parent / "chat_template.jinja",
+        path.parent / "tokenizer" / "chat_template.jinja",
+        path.with_suffix(".jinja"),
+    ):
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
 def merge_defaults(raw) -> dict:
     base = default_chat_settings()
     if not isinstance(raw, dict):
@@ -130,8 +260,9 @@ def merge_defaults(raw) -> dict:
     if "reasoning_budget_tokens" in raw:
         value = raw.get("reasoning_budget_tokens")
         base["reasoning_budget_tokens"] = None if value in (None, "") else int(value)
-    if raw.get("reasoning_effort"):
-        base["reasoning_effort"] = str(raw["reasoning_effort"])
+    if "reasoning_effort" in raw:
+        word = str(raw.get("reasoning_effort") or "").strip().lower()
+        base["reasoning_effort"] = "default" if word in ("", "default") else word
     if "max_output_tokens" in raw:
         value = raw.get("max_output_tokens")
         base["max_output_tokens"] = None if value in (None, "") else int(value)
@@ -165,6 +296,7 @@ class Store:
         self.ui_path = inside(self.root, self.root / "ui.json")
         self.models_dir = inside(self.root, self.root / "models")
         self.attach_dir = inside(self.root, self.chats_dir / "attachments")
+        self.upload_history_path = inside(self.root, self.chats_dir / "upload-history.json")
         self.chats_dir.mkdir(parents=True, exist_ok=True)
         self.attach_dir.mkdir(parents=True, exist_ok=True)
         self._chat_lock = threading.Lock()
@@ -361,6 +493,7 @@ class Store:
             "fields": launch["fields"],
             "kv_choices": launch["kv_choices"],
             "vision_style": launch["vision_style"],
+            "chat_template": str(profile.get("chat_template") or ""),
         }
 
     def save_model_settings(self, label: str, raw: dict) -> dict:
@@ -469,9 +602,64 @@ class Store:
                 args += ["--vision", "off"]
         cfg["args"] = args
         write_json(config_path, cfg)
-        if profile:
+        if "chat_template" in raw and "chat_template" in launch["fields"]:
+            self.apply_chat_template(label, raw.get("chat_template"), profile)
+        elif profile:
             write_json(inside(self.root, profile_path), profile)
         return self.load_model_settings(label)
+
+    def apply_chat_template(self, label: str, path_text, profile: dict | None = None) -> None:
+        home = self.model_home(label)
+        tok = home / "tokenizer"
+        tok.mkdir(parents=True, exist_ok=True)
+        current = tok / "chat_template.jinja"
+        backup = tok / "chat_template.default.jinja"
+        profile_path = home / "profile.json"
+        data = dict(profile) if isinstance(profile, dict) else read_json(profile_path, {})
+        if not isinstance(data, dict):
+            data = {}
+        explicit = str(path_text or "").strip()
+        if explicit:
+            source = Path(explicit).expanduser()
+            if not source.is_file():
+                raise ValueError(f"chat template not found: {explicit}")
+            if current.is_file() and not backup.is_file():
+                shutil.copy2(current, backup)
+            shutil.copy2(source, current)
+            data["chat_template"] = str(source.resolve())
+        else:
+            data["chat_template"] = ""
+            restored = False
+            if backup.is_file():
+                shutil.copy2(backup, current)
+                restored = True
+            else:
+                found = find_model_chat_template(Path(str(data.get("model") or "")))
+                if found is not None:
+                    shutil.copy2(found, current)
+                    restored = True
+            if not restored and current.is_file() and not backup.is_file():
+                current.unlink()
+        write_json(inside(self.root, profile_path), data)
+
+    def template_file(self, label: str, serve_fallback: Path | None = None) -> Path | None:
+        home = self.model_home(label)
+        for candidate in (home / "tokenizer" / "chat_template.jinja", home / "chat_template.jinja"):
+            if candidate.is_file():
+                return candidate
+        if serve_fallback is not None and Path(serve_fallback).is_file():
+            return Path(serve_fallback)
+        return None
+
+    def thinking_modes(self, label: str, serve_fallback: Path | None = None) -> dict:
+        path = self.template_file(label, serve_fallback)
+        if path is None:
+            return fallback_thinking_modes()
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return fallback_thinking_modes()
+        return parse_thinking_modes(text)
 
     def tools_path(self) -> Path:
         return inside(self.root, self.root / "tools.json")
@@ -811,6 +999,43 @@ class Store:
         if path is not None:
             path.unlink()
 
+    def upload_history(self) -> list[dict]:
+        data = read_json(self.upload_history_path, [])
+        if not isinstance(data, list):
+            return []
+        rows = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            path = str(item.get("path") or "").strip()
+            if not path:
+                continue
+            rows.append({"path": path, "name": str(item.get("name") or Path(path).name)})
+        return rows[:UPLOAD_HISTORY_LIMIT]
+
+    def remember_upload_path(self, path: Path) -> list[dict]:
+        resolved = str(Path(path).resolve())
+        name = Path(resolved).name
+        rows = [item for item in self.upload_history() if item["path"] != resolved]
+        rows.insert(0, {"path": resolved, "name": name})
+        write_json(self.upload_history_path, rows[:UPLOAD_HISTORY_LIMIT])
+        return self.upload_history()
+
+    def history_has_path(self, path: str) -> bool:
+        wanted = str(Path(path).resolve()) if path else ""
+        return any(item["path"] == wanted for item in self.upload_history())
+
+    def attach_from_history(self, path_text: str) -> dict:
+        raw = str(path_text or "").strip()
+        if not raw or not self.history_has_path(raw):
+            raise ValueError("that file is not in the upload history")
+        path = Path(raw).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError("file is no longer available")
+        saved = self.save_attachment(path.name, path.read_bytes())
+        self.remember_upload_path(path)
+        return saved
+
     def public_attachment(self, item: dict) -> dict:
         file_id = str((item or {}).get("id") or "")
         return {
@@ -839,14 +1064,14 @@ _CORE_BY_EXE = {
 }
 
 _LAUNCH = {
-    "flash-next": {"program": "strata", "context_flag": "--max-context", "prefill": True, "vision_style": "reader", "kv_choices": ("", "int8", "q4_0", "k8v4", "fp16"), "fields": ("context", "kv", "prefill", "mmproj", "vision", "mtp", "spec")},
-    "q4-lite": {"program": "strata", "context_flag": "--max-context", "prefill": True, "vision_style": "reader", "kv_choices": ("", "int8", "fp16", "fp8", "k8v4", "q4_0"), "fields": ("context", "kv", "prefill", "mmproj", "vision", "mtp", "spec")},
-    "inkling": {"program": "strata-inkling", "context_flag": "--max-context", "prefill": False, "vision_style": "file", "kv_choices": ("", "auto", "fp16", "fp8", "k8v8", "k8v4"), "fields": ("context", "kv", "mmproj", "vision")},
-    "hy4": {"program": "strata-hy4", "context_flag": "--max-context", "prefill": False, "vision_style": "file", "kv_choices": ("", "auto", "fp16", "q8", "int8"), "fields": ("context", "kv", "mmproj", "vision")},
-    "ling32": {"program": "strata-ling32", "context_flag": "--ctx", "prefill": False, "vision_style": "file", "kv_choices": (), "fields": ("context", "mmproj", "vision")},
-    "nemochonk": {"program": "strata-nemochonk", "context_flag": "--ctx", "prefill": False, "vision_style": "mmproj", "kv_choices": ("", "bf16", "q8_0", "q4_0"), "fields": ("context", "kv", "mmproj", "vision", "mtp")},
-    "glimmer": {"program": "strata-glimmer", "context_flag": "--ctx", "prefill": False, "vision_style": "mmproj", "kv_choices": ("", "auto", "fp16", "q8_0", "q5_0", "q4_0", "q4_1", "nvfp4"), "fields": ("context", "kv", "mmproj", "vision")},
-    "dsv41": {"program": "strata-dsv41", "context_flag": "--max-context", "prefill": False, "vision_style": "mmproj", "kv_choices": (), "fields": ("context", "mmproj", "vision")},
+    "flash-next": {"program": "strata", "context_flag": "--max-context", "prefill": True, "vision_style": "reader", "kv_choices": ("", "int8", "q4_0", "k8v4", "fp16"), "fields": ("context", "kv", "prefill", "mmproj", "vision", "mtp", "spec", "chat_template")},
+    "q4-lite": {"program": "strata", "context_flag": "--max-context", "prefill": True, "vision_style": "reader", "kv_choices": ("", "int8", "fp16", "fp8", "k8v4", "q4_0"), "fields": ("context", "kv", "prefill", "mmproj", "vision", "mtp", "spec", "chat_template")},
+    "inkling": {"program": "strata-inkling", "context_flag": "--max-context", "prefill": False, "vision_style": "file", "kv_choices": ("", "auto", "fp16", "fp8", "k8v8", "k8v4"), "fields": ("context", "kv", "mmproj", "vision", "chat_template")},
+    "hy4": {"program": "strata-hy4", "context_flag": "--max-context", "prefill": False, "vision_style": "file", "kv_choices": ("", "auto", "fp16", "q8", "int8"), "fields": ("context", "kv", "mmproj", "vision", "chat_template")},
+    "ling32": {"program": "strata-ling32", "context_flag": "--ctx", "prefill": False, "vision_style": "file", "kv_choices": (), "fields": ("context", "mmproj", "vision", "chat_template")},
+    "nemochonk": {"program": "strata-nemochonk", "context_flag": "--ctx", "prefill": False, "vision_style": "mmproj", "kv_choices": ("", "bf16", "q8_0", "q4_0"), "fields": ("context", "kv", "mmproj", "vision", "mtp", "chat_template")},
+    "glimmer": {"program": "strata-glimmer", "context_flag": "--ctx", "prefill": False, "vision_style": "mmproj", "kv_choices": ("", "auto", "fp16", "q8_0", "q5_0", "q4_0", "q4_1", "nvfp4"), "fields": ("context", "kv", "mmproj", "vision", "chat_template")},
+    "dsv41": {"program": "strata-dsv41", "context_flag": "--max-context", "prefill": False, "vision_style": "mmproj", "kv_choices": (), "fields": ("context", "mmproj", "vision", "chat_template")},
 }
 
 
