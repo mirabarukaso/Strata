@@ -4,8 +4,8 @@ This page is the spec for the `portable` branch. The cover page is [README.md](.
 The file-level change list is [PORTABLE_CHANGES.md](PORTABLE_CHANGES.md). Official install docs
 stay on [INSTALL.md](INSTALL.md) and [SOURCE_INSTALL.md](SOURCE_INSTALL.md).
 
-Checked on 2026-12-30. The tree is rebased onto official `main` 0.2.45 / engine 0.1.97
-(`233fe3b3`). Engine sources match that official commit. Model support follows official `main`.
+Checked on 2026-12-30. The tree is rebased onto official `main` 0.2.46 / engine 0.1.98
+(`60ae5d102`). Engine sources match that official commit. Model support follows official `main`.
 
 The branch keeps a source checkout, locally built engine cores, and a copyable output folder
 outside the repo. It does not ship the Tauri app or the NSIS installer, and it does not run `setup.py`.
@@ -359,7 +359,7 @@ Recorded during planning, then used for this branch.
 
 ## Rebase onto `main`
 
-This tree is rebased onto official `main` 0.2.45 / engine 0.1.97 (`233fe3b3`).
+This tree is rebased onto official `main` 0.2.46 / engine 0.1.98 (`60ae5d102`).
 Replay later rebases with [`.cursor/skills/portable-build/SKILL.md`](../.cursor/skills/portable-build/SKILL.md)
 and the module list in [`.cursor/skills/portable-build/modules.md`](../.cursor/skills/portable-build/modules.md).
 

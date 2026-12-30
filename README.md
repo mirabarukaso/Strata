@@ -7,7 +7,7 @@ and it is not the official installer.
 ## Official alignment
 
 Checked on 2026-12-30. This branch is rebased onto official [`Niko1221/Strata`](https://github.com/Niko1221/Strata)
-`main` **0.2.45** / engine **0.1.97** (`233fe3b3`, 2026-12-30). Engine sources under `engine/`,
+`main` **0.2.46** / engine **0.1.98** (`60ae5d102`, 2026-12-30). Engine sources under `engine/`,
 `include/`, `metal/`, and `sycl/` match official `main`. Portable changes are the path root,
 `CONFIG`, and the output-folder start.
 

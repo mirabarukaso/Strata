@@ -7,7 +7,7 @@ description: Guides portable-branch builds, path patches, and rebases onto offic
 
 Use this skill for the `portable` branch. The official product stays on `main`. Portable keeps a source checkout, locally built CUDA cores, and a copyable output folder outside the repo.
 
-Current official baseline: `Niko1221/Strata` `main` 0.2.45 / engine 0.1.97 (`233fe3b3`).
+Current official baseline: `Niko1221/Strata` `main` 0.2.46 / engine 0.1.98 (`60ae5d102`).
 Last alignment check: 2026-12-30. Official `main` was that commit. Engine sources matched it.
 
 Read [modules.md](modules.md) before editing a listed file or resolving a rebase conflict.
