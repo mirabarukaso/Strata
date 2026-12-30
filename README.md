@@ -99,7 +99,7 @@ dialog names `<output>\START.bat`. That bat opens the portable page and does not
 Chat shows the loaded model, streams replies, and shows a context ring with live tok/s. Models shows a measured
 model's average decode tok/s. Each model's Setting page holds load, mmproj, context, Chat, and Sampling.
 Qwen4 and NemoChonk also keep MTP on that Load page.
-Settings lists Environment, Display, Tools, Skills, and About. About shows page version 1.0.0.
+Skills is its own page and is shared by every model. Each skill is a folder under `<output>\skills` with a `SKILL.md` file. Add from folder copies that kind of folder. An enabled skill is added to the Chat system prompt. When write tools are allowed, Chat also appends the tool workspace and write folders to that prompt. Chat shows the names of the skills that are on. Settings lists Environment, Display, Tools, and About. Tools can read the workspace and write only the listed folders inside that workspace. An empty write list uses `tool-out` in the tool workspace. Program files stay blocked. About shows page version 1.0.1.
 The API page shows `/inference/v1` and can turn on a random API key. Load and switch output stays in
 the `START.bat` window. The page sources stay in `profile-configuration/web`. Official
 `terminal/serve/web` is not used. Each model's `START.bat` still loads that model with the engine `--serve`
@@ -162,8 +162,8 @@ visible in history. Chat renders markdown tables and formulas. Click the model n
 Chat and Sampling values; leaving that panel saves them. Temperature, Top P, and Top K default
 to 1, 0.95, and 20. Other Setting fields use the model default when empty. Chat font size is on the Chat page. Chat history stays in `<output>\chats`
 and is shared by every model. A live reply stays in memory and is written to disk about once a second, then again when the reply ends. Chat shows a context ring and live tok/s. Each model's Setting page holds load,
-Chat, and Sampling. Settings lists Environment, Display, Tools, Skills, and About. About shows
-page version 1.0.0 and links to this repo. External clients use `http://127.0.0.1:<port>/inference/v1`. Those calls use the request fields only. API requests and replies use UTF-8. `/props` names the loaded model in `model`. The API page can require a key for those clients. The official
+Chat, and Sampling. Skills is its own page and is shared by every model. Each skill is a folder with `SKILL.md`. Chat shows the names of the skills that are on. Settings lists Environment, Display, Tools, and About. Tools can read the workspace and write only the listed folders inside that workspace. An empty write list uses `tool-out` in the tool workspace. About shows
+page version 1.0.1 and links to this repo. External clients use `http://127.0.0.1:<port>/inference/v1`. Those calls use the request fields only. API requests and replies use UTF-8. `/props` names the loaded model in `model`. The API page can require a key for those clients. The official
 chat page is not used. Load output stays in the `START.bat` window.
 
 ## Engine start

@@ -27,6 +27,11 @@
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9l-4 3v-3H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg>
           <span>Chat</span>
         </button>
+        <button type="button" class="nav-tab" data-page="skills">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h8.2a2 2 0 0 1 2 2v1.2h1.3a1.8 1.8 0 1 1 0 3.6H17.2V14h1.3a1.8 1.8 0 1 1 0 3.6h-1.3V19a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/></svg>
+          <span>Skills</span>
+          <span id="skill-count" class="count">0</span>
+        </button>
       </nav>
       <div class="nav-chats">
         <div class="nav-chats-head">
@@ -228,6 +233,7 @@
           <div>
             <div id="chat-title" class="chat-title">New chat</div>
             <button type="button" id="model-status" class="model-chip quiet">No model loaded</button>
+            <div id="chat-skills" class="chat-skills" hidden></div>
           </div>
           <div class="chat-head-end">
             <div id="font-size" class="font-size" title="Chat font size">
@@ -326,10 +332,32 @@
           </div>
         </form>
       </section>
+      <section id="page-skills" class="page" hidden>
+        <div class="page-head">
+          <h1>Skills</h1>
+          <input id="skill-find" type="search" placeholder="Find in your skills">
+        </div>
+        <p class="lead">An enabled skill is added to the Chat system prompt. This list is shared by every model. Skills live in the output <code>skills</code> folder, one folder per skill with a <code>SKILL.md</code> file.</p>
+        <p id="skill-summary" class="quiet"></p>
+        <div id="skills-list" class="skills-list"></div>
+        <div class="skill-add card">
+          <div class="field">
+            <label for="skill-name">Add skill</label>
+            <input id="skill-name" type="text" placeholder="Name">
+            <input id="skill-desc" type="text" placeholder="Short description">
+            <textarea id="skill-text" rows="5" placeholder="Instructions for the model"></textarea>
+            <div class="skill-add-actions">
+              <button type="button" id="skill-add" class="btn">Add skill</button>
+              <button type="button" id="skill-import" class="btn">Add from folder</button>
+            </div>
+            <p class="help">Add from folder copies a skill folder that contains SKILL.md. The folder dialog opens on this PC.</p>
+          </div>
+        </div>
+      </section>
       <section id="page-settings" class="page settings-page" hidden>
         <div class="settings-head">
           <h1>Settings</h1>
-          <p class="lead">The page port, network access, tools, skills, and About. Model load and chat values are on each model's Setting page.</p>
+          <p class="lead">The page port, network access, tools, and About. Model load and chat values are on each model's Setting page.</p>
         </div>
         <div class="settings-layout">
           <div class="settings-side">
@@ -338,7 +366,6 @@
               <button type="button" data-section="environment" aria-current="page">Environment</button>
               <button type="button" data-section="display">Display</button>
               <button type="button" data-section="tools">Tools</button>
-              <button type="button" data-section="skills">Skills</button>
               <button type="button" data-section="about">About</button>
             </nav>
           </div>
@@ -381,6 +408,13 @@
               <div class="field" data-search="workspace folder">
                 <label for="set-tools-workspace">Tool workspace</label>
                 <input id="set-tools-workspace" type="text" placeholder="Empty uses this output folder">
+                <p class="help">Read and search stay inside this folder.</p>
+              </div>
+              <div class="field" data-search="write folders">
+                <label>Write folders</label>
+                <div id="write-roots" class="write-roots"></div>
+                <button type="button" id="write-root-add" class="btn">Add folder</button>
+                <p class="help">Write and edit only these folders. Each folder must stay inside the tool workspace. An empty list uses tool-out in that workspace. Program files stay blocked even if a folder is listed. Relative paths start from the tool workspace.</p>
               </div>
               <div class="field" data-search="mcp servers">
                 <label class="check-row"><input id="set-mcp-on" type="checkbox"> Enable MCP</label>
@@ -397,24 +431,10 @@
               </div>
               <div id="tools-groups" class="tools-groups"></div>
             </div>
-            <div class="settings-section" data-section="skills" hidden>
-              <div class="field" data-search="skills">
-                <label>Skills</label>
-                <p class="help">An enabled skill is added to the system prompt.</p>
-              </div>
-              <div id="skills-list" class="skills-list"></div>
-              <div class="field" data-search="add skill">
-                <label for="skill-name">Add skill</label>
-                <input id="skill-name" type="text" placeholder="Name">
-                <input id="skill-desc" type="text" placeholder="Short description">
-                <textarea id="skill-text" rows="5" placeholder="Instructions for the model"></textarea>
-                <button type="button" id="skill-add" class="btn">Add skill</button>
-              </div>
-            </div>
             <div class="settings-section" data-section="about" hidden>
               <div class="field" data-search="about version">
                 <label>Page version</label>
-                <p id="page-version">1.0.0</p>
+                <p id="page-version">1.0.1</p>
               </div>
               <div class="field" data-search="github repository">
                 <label>Repository</label>

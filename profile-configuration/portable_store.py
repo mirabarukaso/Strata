@@ -47,6 +47,8 @@ THINKING_LABELS = {
     "max": "XHigh",
 }
 UPLOAD_HISTORY_LIMIT = 10
+SKILL_COPY_LIMITS = {"files": 500, "bytes": 64 * 1024 * 1024, "depth": 6, "file": 16 * 1024 * 1024}
+SKILL_SLUG = re.compile(r"[^a-z0-9]+")
 UI_DEFAULTS = {
     "font_size": "m",
     "max_width": 760,
@@ -61,6 +63,7 @@ TOOL_DEFAULTS = {
     "enabled": True,
     "permission_mode": "auto",
     "workspace": "",
+    "write_roots": [],
     "always_allow": [
         "get_datetime",
         "get_info",
@@ -83,6 +86,45 @@ FONT_SIZES = {
     "xl": ("20px", "32px", "16px"),
     "xxl": ("22px", "34px", "17px"),
 }
+
+
+def skill_slug(name: str) -> str:
+    slug = SKILL_SLUG.sub("-", str(name or "").strip().lower()).strip("-")[:60]
+    return slug or "skill"
+
+
+def parse_skill_md(text: str) -> dict:
+    raw = str(text or "").lstrip("\ufeff").replace("\r\n", "\n")
+    match = re.match(r"^---\n(.*?)\n---\n?", raw, re.S)
+    if not match:
+        return {"name": "", "title": "", "description": "", "body": raw.strip()}
+    fields = {}
+    for line in match.group(1).split("\n"):
+        if ":" not in line or line[:1].isspace():
+            continue
+        key, value = line.split(":", 1)
+        fields[key.strip().lower()] = value.strip().strip("\"'")
+    return {
+        "name": fields.get("name") or "",
+        "title": fields.get("title") or "",
+        "description": fields.get("description") or "",
+        "body": raw[match.end() :].strip(),
+    }
+
+
+def skill_md_text(name: str, description: str, body: str, folder: str) -> str:
+    title = str(name or folder).strip() or folder
+    desc = str(description or title).replace("\n", " ").strip()
+    return f"---\nname: {folder}\ntitle: {json.dumps(title, ensure_ascii=False)}\ndescription: {json.dumps(desc, ensure_ascii=False)}\n---\n\n{str(body or '').strip()}\n"
+
+
+def find_skill_md(folder: Path) -> Path | None:
+    if not folder.is_dir():
+        return None
+    for path in folder.iterdir():
+        if path.is_file() and path.name.lower() == "skill.md":
+            return path
+    return None
 
 
 def inside(root: Path, path: Path) -> Path:
@@ -297,9 +339,12 @@ class Store:
         self.models_dir = inside(self.root, self.root / "models")
         self.attach_dir = inside(self.root, self.chats_dir / "attachments")
         self.upload_history_path = inside(self.root, self.chats_dir / "upload-history.json")
+        self.skills_dir = inside(self.root, self.root / "skills")
         self.chats_dir.mkdir(parents=True, exist_ok=True)
         self.attach_dir.mkdir(parents=True, exist_ok=True)
+        self.skills_dir.mkdir(parents=True, exist_ok=True)
         self._chat_lock = threading.Lock()
+        self._skill_lock = threading.RLock()
         self._chats: dict[str, dict] = {}
         self._dirty_chats: set[str] = set()
         self._chat_flushed_at: dict[str, float] = {}
@@ -676,6 +721,7 @@ class Store:
             "enabled": TOOL_DEFAULTS["enabled"],
             "permission_mode": TOOL_DEFAULTS["permission_mode"],
             "workspace": TOOL_DEFAULTS["workspace"],
+            "write_roots": list(TOOL_DEFAULTS["write_roots"]),
             "always_allow": list(TOOL_DEFAULTS["always_allow"]),
             "disabled": list(TOOL_DEFAULTS["disabled"]),
             "disabled_groups": list(TOOL_DEFAULTS["disabled_groups"]),
@@ -690,6 +736,8 @@ class Store:
                 merged["permission_mode"] = data["permission_mode"]
             if "workspace" in data:
                 merged["workspace"] = str(data.get("workspace") or "")
+            if "write_roots" in data:
+                merged["write_roots"] = _clean_write_roots(data.get("write_roots"))
             for key in ("always_allow", "disabled", "disabled_groups"):
                 if isinstance(data.get(key), list):
                     merged[key] = [str(item) for item in data[key]]
@@ -711,6 +759,8 @@ class Store:
             data["permission_mode"] = raw["permission_mode"]
         if "workspace" in raw:
             data["workspace"] = str(raw.get("workspace") or "")
+        if "write_roots" in raw:
+            data["write_roots"] = _clean_write_roots(raw.get("write_roots"))
         for key in ("always_allow", "disabled", "disabled_groups"):
             if isinstance(raw.get(key), list):
                 data[key] = [str(item) for item in raw[key]]
@@ -736,25 +786,101 @@ class Store:
     def skills_path(self) -> Path:
         return inside(self.root, self.root / "skills.json")
 
-    def skills(self) -> dict:
+    def skill_folder(self, skill_id: str) -> Path:
+        if not skill_id or any(part in skill_id for part in ("/", "\\", "..")):
+            raise ValueError("bad skill id")
+        return inside(self.root, self.skills_dir / skill_id)
+
+    def _skill_index(self) -> dict:
         data = read_json(self.skills_path(), {"skills": []})
         rows = data.get("skills") if isinstance(data, dict) else []
-        skills = []
+        index = {}
         if isinstance(rows, list):
             for item in rows:
                 if not isinstance(item, dict):
                     continue
-                skill_id = str(item.get("id") or uuid.uuid4().hex)
+                skill_id = str(item.get("id") or item.get("folder") or "").strip()
+                if not skill_id:
+                    continue
+                index[skill_id] = item
+        return index
+
+    def _unique_skill_id(self, base: str, keep: str = "") -> str:
+        slug = skill_slug(base)
+        name = slug
+        n = 2
+        while True:
+            folder = self.skills_dir / name
+            if name == keep or not folder.exists():
+                return name
+            name = f"{slug}-{n}"
+            n += 1
+
+    def _write_skill_md(self, skill_id: str, name: str, description: str, instructions: str) -> Path:
+        folder = self.skill_folder(skill_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        path = find_skill_md(folder) or (folder / "SKILL.md")
+        path.write_text(skill_md_text(name, description, instructions, skill_id), encoding="utf-8")
+        return path
+
+    def _migrate_json_skills(self) -> None:
+        index = self._skill_index()
+        changed = False
+        kept = []
+        for skill_id, item in index.items():
+            folder_id = str(item.get("folder") or skill_id)
+            folder = self.skills_dir / folder_id
+            md = find_skill_md(folder) if folder.is_dir() else None
+            if md is None and (item.get("instructions") or item.get("name")):
+                folder_id = self._unique_skill_id(str(item.get("name") or skill_id))
+                self._write_skill_md(
+                    folder_id,
+                    str(item.get("name") or folder_id)[:80],
+                    str(item.get("description") or "")[:240],
+                    str(item.get("instructions") or ""),
+                )
+                changed = True
+            kept.append({"id": folder_id, "folder": folder_id, "enabled": bool(item.get("enabled", True))})
+            if folder_id != skill_id:
+                changed = True
+        if changed:
+            write_json(self.skills_path(), {"skills": kept})
+
+    def _skill_files(self, folder: Path) -> int:
+        count = 0
+        for path in folder.rglob("*"):
+            if path.is_file() and path.name.lower() != "skill.md":
+                count += 1
+        return count
+
+    def skills(self) -> dict:
+        with self._skill_lock:
+            self.skills_dir.mkdir(parents=True, exist_ok=True)
+            self._migrate_json_skills()
+            index = self._skill_index()
+            skills = []
+            for folder in sorted(self.skills_dir.iterdir(), key=lambda path: path.name.lower()):
+                if not folder.is_dir():
+                    continue
+                md = find_skill_md(folder)
+                if md is None:
+                    continue
+                parsed = parse_skill_md(md.read_text(encoding="utf-8"))
+                skill_id = folder.name
+                saved = index.get(skill_id) or {}
+                name = (parsed["title"] or parsed["name"] or skill_id.replace("-", " "))[:80]
                 skills.append(
                     {
                         "id": skill_id,
-                        "name": str(item.get("name") or "Skill")[:80],
-                        "description": str(item.get("description") or "")[:240],
-                        "instructions": str(item.get("instructions") or ""),
-                        "enabled": bool(item.get("enabled", True)),
+                        "folder": skill_id,
+                        "name": name or "Skill",
+                        "description": (parsed["description"] or "")[:240],
+                        "instructions": parsed["body"],
+                        "enabled": bool(saved.get("enabled", True)),
+                        "files": self._skill_files(folder),
                     }
                 )
-        return {"skills": skills}
+            return {"skills": skills}
 
     def save_skills(self, raw: dict) -> dict:
         rows = raw.get("skills") if isinstance(raw, dict) else raw
@@ -766,18 +892,104 @@ class Store:
                 name = str(item.get("name") or "").strip()
                 if not name:
                     continue
-                cleaned.append(
-                    {
-                        "id": str(item.get("id") or uuid.uuid4().hex),
-                        "name": name[:80],
-                        "description": str(item.get("description") or "")[:240],
-                        "instructions": str(item.get("instructions") or ""),
-                        "enabled": bool(item.get("enabled", True)),
-                    }
+                cleaned.append(item)
+        with self._skill_lock:
+            self.skills_dir.mkdir(parents=True, exist_ok=True)
+            self._migrate_json_skills()
+            previous = set(self._skill_index())
+            keep = set()
+            index = []
+            for item in cleaned:
+                wanted = str(item.get("id") or item.get("folder") or "").strip()
+                if wanted and re.fullmatch(r"[A-Za-z0-9._-]+", wanted) and (self.skills_dir / wanted).is_dir():
+                    skill_id = wanted
+                else:
+                    skill_id = self._unique_skill_id(str(item.get("name") or wanted or "skill"))
+                keep.add(skill_id)
+                self._write_skill_md(
+                    skill_id,
+                    str(item.get("name") or skill_id)[:80],
+                    str(item.get("description") or "")[:240],
+                    str(item.get("instructions") or ""),
                 )
-        data = {"skills": cleaned}
-        write_json(self.skills_path(), data)
-        return data
+                index.append({"id": skill_id, "folder": skill_id, "enabled": bool(item.get("enabled", True))})
+            for folder in list(self.skills_dir.iterdir()):
+                if folder.is_dir() and folder.name not in keep and folder.name in previous:
+                    shutil.rmtree(folder)
+            write_json(self.skills_path(), {"skills": index})
+        return self.skills()
+
+    def _copy_skill_tree(self, src: Path, dst: Path) -> None:
+        files = 0
+        total = 0
+        limits = SKILL_COPY_LIMITS
+
+        def walk(current: Path, rel: Path, depth: int) -> None:
+            nonlocal files, total
+            if depth > limits["depth"]:
+                raise ValueError("Skill folders can be up to 6 levels deep.")
+            for entry in sorted(current.iterdir(), key=lambda path: path.name.lower()):
+                if entry.is_symlink():
+                    continue
+                target = dst / rel / entry.name
+                if entry.is_dir():
+                    if entry.name.startswith(".") or entry.name == "node_modules":
+                        continue
+                    target.mkdir(parents=True, exist_ok=True)
+                    walk(entry, rel / entry.name, depth + 1)
+                    continue
+                if not entry.is_file() or entry.name.startswith("."):
+                    continue
+                size = entry.stat().st_size
+                if size > limits["file"] or total + size > limits["bytes"]:
+                    raise ValueError("Skills can be up to 64 MiB total and 16 MiB per file.")
+                files += 1
+                if files > limits["files"]:
+                    raise ValueError("A skill can have up to 500 files.")
+                total += size
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(entry, target)
+
+        dst.mkdir(parents=True, exist_ok=True)
+        walk(src, Path(), 0)
+
+    def import_skill_folder(self, raw_path: str) -> dict:
+        src = Path(raw_path).expanduser().resolve()
+        if not src.is_dir():
+            raise ValueError("Choose a skill folder.")
+        sources = [src] if find_skill_md(src) else [
+            path for path in sorted(src.iterdir(), key=lambda item: item.name.lower()) if path.is_dir() and find_skill_md(path)
+        ]
+        if not sources:
+            raise ValueError("That folder has no SKILL.md. Choose the folder that holds the instructions.")
+        with self._skill_lock:
+            self.skills_dir.mkdir(parents=True, exist_ok=True)
+            self._migrate_json_skills()
+            index = [{"id": key, "folder": key, "enabled": bool(item.get("enabled", True))} for key, item in self._skill_index().items()]
+            known = {item["id"] for item in index}
+            for folder in sources:
+                if folder.resolve() == self.skills_dir or self.skills_dir in folder.resolve().parents:
+                    skill_id = folder.name
+                    if skill_id not in known and find_skill_md(self.skill_folder(skill_id)):
+                        index.append({"id": skill_id, "folder": skill_id, "enabled": True})
+                        known.add(skill_id)
+                    continue
+                parsed = parse_skill_md(find_skill_md(folder).read_text(encoding="utf-8"))
+                skill_id = self._unique_skill_id(parsed["name"] or folder.name)
+                dest = self.skill_folder(skill_id)
+                try:
+                    self._copy_skill_tree(folder, dest)
+                except Exception:
+                    if dest.exists():
+                        shutil.rmtree(dest)
+                    raise
+                if find_skill_md(dest) is None:
+                    shutil.rmtree(dest)
+                    raise ValueError("That folder has no SKILL.md. Choose the folder that holds the instructions.")
+                index.append({"id": skill_id, "folder": skill_id, "enabled": True})
+                known.add(skill_id)
+            write_json(self.skills_path(), {"skills": index})
+        return self.skills()
 
     def skills_prompt(self) -> str:
         parts = []
@@ -788,7 +1000,10 @@ class Store:
             if not text:
                 continue
             title = item.get("name") or "Skill"
-            parts.append(f"Skill: {title}\n{text}")
+            block = f"Skill: {title}\n{text}"
+            if int(item.get("files") or 0) > 0:
+                block += f"\nSkill files: {self.skill_folder(item['id'])}"
+            parts.append(block)
         return "\n\n".join(parts)
 
     def chat_path(self, chat_id: str) -> Path:
@@ -1275,6 +1490,24 @@ def _int_or_none(value):
         return int(value)
     except (TypeError, ValueError):
         return _parse_context_or_none(value)
+
+
+def _clean_write_roots(raw) -> list[str]:
+    if isinstance(raw, str):
+        items = raw.splitlines()
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        return []
+    out = []
+    seen = set()
+    for item in items:
+        text = str(item or "").strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        out.append(text)
+    return out
 
 
 def _clean_mcp_servers(raw: dict) -> dict:

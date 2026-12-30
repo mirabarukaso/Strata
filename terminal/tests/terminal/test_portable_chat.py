@@ -1,6 +1,7 @@
 """Portable Chat host, shared history, and per-model defaults stay inside the output folder."""
 
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -17,6 +18,7 @@ if str(PROFILE) not in sys.path:
 
 import portable_host  # noqa: E402
 import portable_store  # noqa: E402
+import portable_tools  # noqa: E402
 
 
 class PortableChatStore(unittest.TestCase):
@@ -108,6 +110,16 @@ class PortableChatStore(unittest.TestCase):
         script = (web / "app.js").read_text(encoding="utf-8")
         self.assertIn('data-page="models"', page)
         self.assertIn('data-page="api"', page)
+        self.assertIn('data-page="skills"', page)
+        self.assertIn("page-skills", page)
+        self.assertIn("chat-skills", page)
+        self.assertIn("skill-import", page)
+        self.assertIn("Add from folder", page)
+        self.assertIn("write-root-add", page)
+        self.assertIn("Add folder", page)
+        self.assertIn("Write folders", page)
+        self.assertIn('class="switch-row"', script)
+        self.assertIn('group.enabled ? "On" : "Off"', script)
         self.assertIn("/inference/v1", page)
         self.assertIn("api-key-on", page)
         self.assertIn("Require API key", page)
@@ -118,7 +130,7 @@ class PortableChatStore(unittest.TestCase):
         self.assertIn("Tools", page)
         self.assertIn("Skills", page)
         self.assertIn("About", page)
-        self.assertIn("1.0.0", page)
+        self.assertIn("1.0.1", page)
         self.assertIn("https://github.com/mirabarukaso/Strata", page)
         self.assertIn("docs/PORTABLE.md", page)
         self.assertIn("page-model-settings", page)
@@ -220,6 +232,41 @@ class PortableChatStore(unittest.TestCase):
             self.assertNotIn("reasoning_effort", api_body)
             self.assertNotIn("system_prompt", api_body)
 
+    def test_write_permission_appends_folders_to_system_prompt(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / "models" / "alpha").mkdir(parents=True)
+            (root / "models" / "alpha" / "config.json").write_text("{}", encoding="utf-8")
+            runtime = portable_host.Runtime(root)
+            runtime.store.save_defaults("alpha", {"system_prompt": "be brief"})
+            quiet = runtime.apply_defaults({"messages": [{"role": "user", "content": "hi"}]}, "alpha")
+            self.assertEqual(quiet["messages"][0]["content"], "be brief")
+            runtime.store.save_tools(
+                {
+                    "enabled": True,
+                    "always_allow": ["write_file", "edit_file"],
+                    "write_roots": ["tool-out", "notes"],
+                }
+            )
+            opened = runtime.apply_defaults({"messages": [{"role": "user", "content": "hi"}]}, "alpha")
+            content = opened["messages"][0]["content"]
+            self.assertTrue(content.startswith("be brief\n\n"))
+            self.assertIn(f"Tool workspace: {root.resolve()}", content)
+            self.assertIn(str((root / "tool-out").resolve()), content)
+            self.assertIn(str((root / "notes").resolve()), content)
+            kept = runtime.apply_defaults(
+                {"messages": [{"role": "system", "content": "custom rules"}, {"role": "user", "content": "hi"}]},
+                "alpha",
+            )
+            kept_text = kept["messages"][0]["content"]
+            self.assertTrue(kept_text.startswith("custom rules\n\n"))
+            self.assertIn("Write folders:", kept_text)
+            again = runtime.apply_defaults(kept, "alpha")
+            self.assertEqual(again["messages"][0]["content"].count("Write folders:"), 1)
+            runtime.store.save_tools({"always_allow": ["read_file"], "disabled": ["write_file", "edit_file"]})
+            closed = runtime.apply_defaults({"messages": [{"role": "user", "content": "hi"}]}, "alpha")
+            self.assertEqual(closed["messages"][0]["content"], "be brief")
+
     def test_chat_turn_sends_files_before_text(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
@@ -319,7 +366,46 @@ class PortableChatStore(unittest.TestCase):
             self.assertIn("exec_shell_command", tools["disabled"])
             skills = runtime.store.save_skills({"skills": [{"name": "Brief", "instructions": "Keep answers short.", "enabled": True}]})
             self.assertEqual(skills["skills"][0]["name"], "Brief")
+            self.assertTrue((root / "skills" / "brief" / "SKILL.md").is_file())
             self.assertIn("Keep answers short.", runtime.store.skills_prompt())
+
+    def test_skill_folders_and_skill_md_import(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw) / "out"
+            root.mkdir()
+            store = portable_store.Store(root)
+            (root / "skills.json").write_text(
+                json.dumps({"skills": [{"id": "old", "name": "Brief", "instructions": "Keep answers short.", "enabled": True}]}),
+                encoding="utf-8",
+            )
+            migrated = store.skills()
+            self.assertEqual(migrated["skills"][0]["name"], "Brief")
+            self.assertTrue((root / "skills" / "brief" / "SKILL.md").is_file())
+            source = Path(raw) / "notes"
+            source.mkdir()
+            (source / "SKILL.md").write_text(
+                "---\nname: notes\ntitle: Notes\ndescription: How notes are written\n---\n\nWrite short notes.\n",
+                encoding="utf-8",
+            )
+            (source / "guide.txt").write_text("example", encoding="utf-8")
+            imported = store.import_skill_folder(str(source))
+            names = [item["name"] for item in imported["skills"]]
+            self.assertIn("Notes", names)
+            self.assertTrue((root / "skills" / "notes" / "guide.txt").is_file())
+            prompt = store.skills_prompt()
+            self.assertIn("Write short notes.", prompt)
+            self.assertIn(str(root / "skills" / "notes"), prompt)
+            pack = Path(raw) / "pack"
+            one = pack / "alpha-skill"
+            two = pack / "beta-skill"
+            one.mkdir(parents=True)
+            two.mkdir(parents=True)
+            (one / "SKILL.md").write_text("---\nname: alpha-skill\ndescription: Alpha\n---\n\nAlpha body.\n", encoding="utf-8")
+            (two / "SKILL.md").write_text("---\nname: beta-skill\ndescription: Beta\n---\n\nBeta body.\n", encoding="utf-8")
+            packed = store.import_skill_folder(str(pack))
+            folders = {item["id"] for item in packed["skills"]}
+            self.assertIn("alpha-skill", folders)
+            self.assertIn("beta-skill", folders)
 
     def test_host_catalog_banner_and_api_key(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -617,3 +703,105 @@ class PortableChatStore(unittest.TestCase):
             self.assertIn("/api/thinking-modes/", host)
             self.assertIn("/api/upload-history", host)
             self.assertIn("file is no longer available", host)
+
+    def test_tool_writes_use_allowlist_and_keep_program_files(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / "portable").mkdir()
+            (root / "web").mkdir()
+            (root / "skills" / "brief").mkdir(parents=True)
+            (root / "portable" / "portable_tools.py").write_text("print('host')\n", encoding="utf-8")
+            (root / "web" / "app.js").write_text("console.log(1)\n", encoding="utf-8")
+            (root / "START.bat").write_text("@echo off\n", encoding="utf-8")
+            (root / "tools.json").write_text("{}\n", encoding="utf-8")
+            (root / "skills" / "brief" / "SKILL.md").write_text("Keep notes.\n", encoding="utf-8")
+            store = portable_store.Store(root)
+            settings = store.tools()
+            self.assertEqual(settings["write_roots"], [])
+            runtime = type("Runtime", (), {"loaded": "", "context": None, "vision": False})()
+
+            def run(name, arguments, current=None):
+                return portable_tools.run_tool(
+                    name,
+                    arguments,
+                    root=root,
+                    store=store,
+                    runtime=runtime,
+                    settings=current or settings,
+                )
+
+            read = run("read_file", {"path": "portable/portable_tools.py"})
+            self.assertIn("print('host')", read)
+            wrote = run("write_file", {"path": "tool-out/note.txt", "content": "hello"})
+            self.assertTrue(wrote.startswith("wrote "))
+            self.assertEqual((root / "tool-out" / "note.txt").read_text(encoding="utf-8"), "hello")
+            edited = run("edit_file", {"path": "tool-out/note.txt", "old_string": "hello", "new_string": "notes"})
+            self.assertTrue(edited.startswith("edited "))
+            self.assertEqual((root / "tool-out" / "note.txt").read_text(encoding="utf-8"), "notes")
+
+            blocked = {
+                "portable/portable_tools.py": "outside the write folders",
+                "web/app.js": "outside the write folders",
+                "skills/brief/SKILL.md": "outside the write folders",
+                "START.bat": "outside the write folders",
+                "tool-out/../portable/hack.py": "outside the write folders",
+            }
+            for path, needle in blocked.items():
+                result = run("write_file", {"path": path, "content": "bad"})
+                self.assertIn(needle, result, path)
+            self.assertEqual((root / "portable" / "portable_tools.py").read_text(encoding="utf-8"), "print('host')\n")
+            self.assertEqual((root / "START.bat").read_text(encoding="utf-8"), "@echo off\n")
+
+            wide = dict(settings)
+            wide["write_roots"] = [str(root)]
+            for path in ("portable/portable_tools.py", "web/app.js", "START.bat", "tools.json"):
+                result = run("write_file", {"path": path, "content": "bad"}, wide)
+                self.assertIn("protected program file", result, path)
+            allowed_skill = dict(settings)
+            allowed_skill["write_roots"] = ["skills"]
+            skill_write = run("write_file", {"path": "skills/brief/extra.txt", "content": "ok"}, allowed_skill)
+            self.assertTrue(skill_write.startswith("wrote "))
+            self.assertEqual((root / "skills" / "brief" / "extra.txt").read_text(encoding="utf-8"), "ok")
+
+            saved = store.save_tools({"write_roots": "skills\nnotes\n"})
+            self.assertEqual(saved["write_roots"], ["skills", "notes"])
+            page = portable_tools.public_tools(saved)
+            self.assertEqual(page["write_roots"], ["skills", "notes"])
+
+            escaped = run("write_file", {"path": "tool-out/../web/app.js", "content": "bad"})
+            self.assertTrue(escaped.startswith("error: "))
+            self.assertEqual((root / "web" / "app.js").read_text(encoding="utf-8"), "console.log(1)\n")
+
+            work = Path(raw) / "work"
+            work.mkdir()
+            scoped = dict(settings)
+            scoped["workspace"] = str(work)
+            scoped["write_roots"] = ["notes"]
+            scoped_write = run("write_file", {"path": "notes/a.txt", "content": "in-work"}, scoped)
+            self.assertTrue(scoped_write.startswith("wrote "))
+            self.assertEqual((work / "notes" / "a.txt").read_text(encoding="utf-8"), "in-work")
+            outside_root = run("write_file", {"path": str(root / "tool-out" / "from-work.txt"), "content": "bad"}, scoped)
+            self.assertIn("outside the tool workspace", outside_root)
+            escaped_work = run("write_file", {"path": "notes/../../web/app.js", "content": "bad"}, scoped)
+            self.assertTrue(escaped_work.startswith("error: "))
+
+            alias = root / "tool-out" / "alias"
+            target = root / "portable"
+            linked = False
+            try:
+                alias.symlink_to(target, target_is_directory=True)
+                linked = True
+            except OSError:
+                if os.name == "nt":
+                    linked = os.system(f'cmd /c mklink /J "{alias}" "{target}" >nul') == 0 and alias.exists()
+            try:
+                if linked:
+                    aliased = run("write_file", {"path": "tool-out/alias/portable_tools.py", "content": "bad"})
+                    self.assertTrue(aliased.startswith("error: "))
+                    self.assertEqual((root / "portable" / "portable_tools.py").read_text(encoding="utf-8"), "print('host')\n")
+            finally:
+                if alias.exists() or alias.is_symlink():
+                    try:
+                        alias.unlink()
+                    except OSError:
+                        os.rmdir(alias)

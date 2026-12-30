@@ -23,6 +23,7 @@ const state = {
   gaugeDetails: false,
   tools: null,
   skills: [],
+  skillOpen: "",
   access: "local",
   editingId: "",
   thinkingOpen: {},
@@ -82,7 +83,7 @@ function settingsModel() {
 
 function showPage(page) {
   state.page = page;
-  for (const name of ["models", "api", "chat", "settings", "model-settings"]) {
+  for (const name of ["models", "api", "chat", "skills", "settings", "model-settings"]) {
     $("page-" + name).hidden = name !== page;
   }
   document.querySelectorAll("[data-page]").forEach((btn) => {
@@ -91,6 +92,7 @@ function showPage(page) {
     else btn.removeAttribute("aria-current");
   });
   if (page === "api") fillApiPage();
+  if (page === "skills") fillSkillsPage();
   if (page === "settings") fillSettingsPage();
   if (page === "model-settings") fillModelSettingsPage();
 }
@@ -310,6 +312,17 @@ function renderLoadedModel() {
     $("model-status").textContent = "No model loaded";
     $("loaded-model").textContent = "No model loaded";
   }
+  renderChatSkills();
+}
+
+function renderChatSkills() {
+  const box = $("chat-skills");
+  if (!box) return;
+  const on = (state.skills || []).filter((item) => item.enabled);
+  box.hidden = !on.length;
+  box.innerHTML = on
+    .map((item) => `<button type="button" class="chat-skill" data-open-skills title="${escapeText(item.description || item.name)}">${escapeText(item.name)}</button>`)
+    .join("");
 }
 
 function renderChats() {
@@ -720,6 +733,7 @@ async function refresh() {
   renderModelsPage();
   renderLoadedModel();
   renderChats();
+  renderSkillCount();
   if (state.page === "api") fillApiPage();
   await refreshContext();
 }
@@ -940,7 +954,6 @@ function fillEnvSettings() {
 async function fillSettingsPage() {
   fillEnvSettings();
   await fillToolsPage();
-  await fillSkillsPage();
   showSettingsSection(state.settingsSection);
 }
 
@@ -961,7 +974,6 @@ function filterSection(navId, pageId, emptyId, section, query) {
       if (ok) any = true;
     });
     if (block.dataset.section === "tools" && matchSection && !query) any = true;
-    if (block.dataset.section === "skills" && matchSection && !query) any = true;
     block.hidden = !any;
     if (any) shown += 1;
   });
@@ -1124,6 +1136,7 @@ function toolsPayload() {
     enabled: $("set-tools-on").checked,
     permission_mode: $("set-tools-mode").value,
     workspace: $("set-tools-workspace").value,
+    write_roots: writeRootValues(),
     mcp_enabled: $("set-mcp-on").checked,
     mcp_servers: current.mcp_servers || {},
     always_allow: current.always_allow || [],
@@ -1133,12 +1146,26 @@ function toolsPayload() {
   };
 }
 
+function writeRootValues() {
+  return [...document.querySelectorAll("[data-write-root]")].map((el) => el.value.trim()).filter(Boolean);
+}
+
+function renderWriteRoots(roots) {
+  const rows = roots && roots.length ? roots : [""];
+  $("write-roots").innerHTML = rows
+    .map(
+      (root) => `<div class="write-root-row"><input type="text" data-write-root value="${escapeText(root)}" placeholder="Empty uses tool-out in the tool workspace"><button type="button" class="btn" data-write-root-del>Remove</button></div>`
+    )
+    .join("");
+}
+
 async function fillToolsPage() {
   const data = await api("/api/tools");
   state.tools = {
     enabled: data.enabled,
     permission_mode: data.permission_mode,
     workspace: data.workspace,
+    write_roots: data.write_roots || [],
     mcp_enabled: data.mcp_enabled,
     mcp_servers: data.mcp_servers || {},
     always_allow: [],
@@ -1157,6 +1184,7 @@ async function fillToolsPage() {
   $("set-tools-on").checked = Boolean(data.enabled);
   $("set-tools-mode").value = data.permission_mode || "auto";
   $("set-tools-workspace").value = data.workspace || "";
+  renderWriteRoots(data.write_roots || []);
   $("set-mcp-on").checked = Boolean(data.mcp_enabled);
   renderMcpServers(data.mcp_servers || {});
   renderToolsGroups(data.groups || []);
@@ -1191,7 +1219,7 @@ function renderToolsGroups(groups) {
         .join("");
       return `<details class="tool-group" ${group.key === "browser" || group.key === "server" ? "open" : ""}>
         <summary><span>${escapeText(group.label)}</span><span class="quiet">${active}/${tools.length} tools</span>
-          <label class="check-row" onclick="event.stopPropagation()"><input type="checkbox" data-group-enable="${escapeText(group.key)}" ${group.enabled ? "checked" : ""}> On</label>
+          <label class="switch-row" onclick="event.stopPropagation()"><input type="checkbox" role="switch" data-group-enable="${escapeText(group.key)}" ${group.enabled ? "checked" : ""}><span class="switch" aria-hidden="true"></span><span class="switch-text">${group.enabled ? "On" : "Off"}</span></label>
         </summary>
         ${tools.length ? `<div class="tool-head"><span>Tool</span><span>Enabled</span><span>Always allow</span><span>Shown argument</span></div>${rows}` : '<p class="quiet">No tools in this group.</p>'}
       </details>`;
@@ -1219,19 +1247,63 @@ async function fillSkillsPage() {
   renderSkills();
 }
 
+function renderSkillCount() {
+  const rows = state.skills || [];
+  const on = rows.filter((item) => item.enabled).length;
+  if ($("skill-count")) $("skill-count").textContent = String(on);
+  renderChatSkills();
+}
+
+function visibleSkills() {
+  const query = (($("skill-find") && $("skill-find").value) || "").trim().toLowerCase();
+  const rows = state.skills || [];
+  if (!query) return rows;
+  return rows.filter((item) => [item.name, item.description, item.instructions, item.folder].join(" ").toLowerCase().includes(query));
+}
+
 function renderSkills() {
-  $("skills-list").innerHTML = (state.skills || []).length
-    ? state.skills
-        .map(
-          (item) => `<article class="skill-card">
-            <label class="check-row"><input type="checkbox" data-skill-enable="${escapeText(item.id)}" ${item.enabled ? "checked" : ""}> ${escapeText(item.name)}</label>
-            <p class="quiet">${escapeText(item.description || "")}</p>
-            <textarea data-skill-text="${escapeText(item.id)}" rows="4">${escapeText(item.instructions || "")}</textarea>
-            <button type="button" class="btn" data-skill-del="${escapeText(item.id)}">Remove</button>
-          </article>`
-        )
-        .join("")
-    : '<p class="quiet">No skills yet.</p>';
+  const all = state.skills || [];
+  const shown = visibleSkills();
+  const on = all.filter((item) => item.enabled).length;
+  renderSkillCount();
+  $("skill-summary").textContent = all.length ? on + " of " + all.length + " on" : "";
+  if (!all.length) {
+    $("skills-list").innerHTML = '<p class="quiet">No skills yet.</p>';
+    return;
+  }
+  if (!shown.length) {
+    $("skills-list").innerHTML = '<p class="quiet">No skills match that search.</p>';
+    return;
+  }
+  $("skills-list").innerHTML = shown
+    .map((item) => {
+      const open = state.skillOpen === item.id;
+      const desc = item.description || "";
+      return `<article class="skill-row" data-skill-id="${escapeText(item.id)}" data-open="${open ? "true" : "false"}">
+            <div class="skill-head">
+              <button type="button" class="skill-main" data-skill-open="${escapeText(item.id)}">
+                <span class="skill-name">${escapeText(item.name)}</span>
+                <span class="skill-desc">${escapeText(desc || "No description")}</span>
+              </button>
+              <label class="switch-row" title="Enable ${escapeText(item.name)}">
+                <input type="checkbox" role="switch" data-skill-enable="${escapeText(item.id)}" ${item.enabled ? "checked" : ""} aria-label="Enable ${escapeText(item.name)}">
+                <span class="switch" aria-hidden="true"></span>
+              </label>
+            </div>
+            ${
+              open
+                ? `<div class="skill-edit">
+              <input type="text" data-skill-name="${escapeText(item.id)}" value="${escapeText(item.name)}" placeholder="Name">
+              <input type="text" data-skill-desc="${escapeText(item.id)}" value="${escapeText(desc)}" placeholder="Short description">
+              <textarea data-skill-text="${escapeText(item.id)}" rows="4" placeholder="Instructions for the model">${escapeText(item.instructions || "")}</textarea>
+              <p class="quiet">Folder: skills/${escapeText(item.folder || item.id)}${item.files ? " · " + item.files + " extra file" + (item.files === 1 ? "" : "s") : ""}</p>
+              <button type="button" class="btn" data-skill-del="${escapeText(item.id)}">Remove</button>
+            </div>`
+                : ""
+            }
+          </article>`;
+    })
+    .join("");
 }
 
 async function saveSkills() {
@@ -1241,6 +1313,7 @@ async function saveSkills() {
     body: JSON.stringify({ skills: state.skills }),
   });
   state.skills = data.skills || [];
+  if (state.skillOpen && !(state.skills || []).some((item) => item.id === state.skillOpen)) state.skillOpen = "";
   renderSkills();
 }
 
@@ -1606,6 +1679,23 @@ async function boot() {
   ["set-tools-on", "set-tools-mode", "set-tools-workspace", "set-mcp-on"].forEach((id) => {
     $(id).addEventListener("change", () => saveTools());
   });
+  $("write-roots").addEventListener("change", (event) => {
+    if (event.target.closest("[data-write-root]")) saveTools();
+  });
+  $("write-roots").onclick = async (event) => {
+    const btn = event.target.closest("[data-write-root-del]");
+    if (!btn) return;
+    btn.closest(".write-root-row").remove();
+    if (!document.querySelector("[data-write-root]")) renderWriteRoots([]);
+    await saveTools();
+  };
+  $("write-root-add").onclick = () => {
+    const row = document.createElement("div");
+    row.className = "write-root-row";
+    row.innerHTML = '<input type="text" data-write-root placeholder="Folder in the tool workspace"><button type="button" class="btn" data-write-root-del>Remove</button>';
+    $("write-roots").appendChild(row);
+    row.querySelector("[data-write-root]").focus();
+  };
   $("mcp-add").onclick = async () => {
     const name = ($("mcp-name").value || "").trim();
     if (!name) return;
@@ -1650,43 +1740,87 @@ async function boot() {
       const key = group.dataset.groupEnable;
       state.tools.disabled_groups = (state.tools.disabled_groups || []).filter((item) => item !== key);
       if (!group.checked) state.tools.disabled_groups.push(key);
+      const text = group.closest(".switch-row") && group.closest(".switch-row").querySelector(".switch-text");
+      if (text) text.textContent = group.checked ? "On" : "Off";
       if (key === "mcp") $("set-mcp-on").checked = group.checked;
     }
     await saveTools();
   };
+  $("chat-skills").onclick = () => showPage("skills");
+  $("skill-find").oninput = () => renderSkills();
   $("skill-add").onclick = async () => {
     const name = ($("skill-name").value || "").trim();
     if (!name) return;
+    const id = String(Date.now());
     state.skills.push({
-      id: String(Date.now()),
+      id,
       name,
       description: $("skill-desc").value,
       instructions: $("skill-text").value,
       enabled: true,
     });
     await saveSkills();
+    const added = [...state.skills].reverse().find((row) => row.name === name);
+    if (added) state.skillOpen = added.id;
+    renderSkills();
     $("skill-name").value = $("skill-desc").value = $("skill-text").value = "";
+  };
+  $("skill-import").onclick = async () => {
+    try {
+      const data = await api("/api/skills/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (data.cancelled) return;
+      state.skills = data.skills || [];
+      renderSkills();
+    } catch (err) {
+      alert(err.message);
+    }
   };
   $("skills-list").onchange = async (event) => {
     const enable = event.target.closest("[data-skill-enable]");
+    const name = event.target.closest("[data-skill-name]");
+    const desc = event.target.closest("[data-skill-desc]");
     const text = event.target.closest("[data-skill-text]");
     if (enable) {
       const item = state.skills.find((row) => row.id === enable.dataset.skillEnable);
       if (item) item.enabled = enable.checked;
+      await saveSkills();
+      return;
+    }
+    if (name) {
+      const item = state.skills.find((row) => row.id === name.dataset.skillName);
+      const next = (name.value || "").trim();
+      if (item && next) item.name = next.slice(0, 80);
+      else if (item) name.value = item.name;
+    }
+    if (desc) {
+      const item = state.skills.find((row) => row.id === desc.dataset.skillDesc);
+      if (item) item.description = desc.value.slice(0, 240);
     }
     if (text) {
       const item = state.skills.find((row) => row.id === text.dataset.skillText);
       if (item) item.instructions = text.value;
     }
-    await saveSkills();
+    if (name || desc || text) await saveSkills();
   };
   $("skills-list").onclick = async (event) => {
     const btn = event.target.closest("[data-skill-del]");
-    if (!btn) return;
-    event.stopPropagation();
-    if (!armConfirmDelete(btn, "skill:" + btn.dataset.skillDel)) return;
-    state.skills = state.skills.filter((item) => item.id !== btn.dataset.skillDel);
-    await saveSkills();
+    if (btn) {
+      event.stopPropagation();
+      if (!armConfirmDelete(btn, "skill:" + btn.dataset.skillDel)) return;
+      state.skills = state.skills.filter((item) => item.id !== btn.dataset.skillDel);
+      if (state.skillOpen === btn.dataset.skillDel) state.skillOpen = "";
+      await saveSkills();
+      return;
+    }
+    if (event.target.closest("[data-skill-enable], .switch-row, .skill-edit")) return;
+    const open = event.target.closest("[data-skill-open]");
+    if (!open) return;
+    state.skillOpen = state.skillOpen === open.dataset.skillOpen ? "" : open.dataset.skillOpen;
+    renderSkills();
   };
   $("loaded-model").onclick = (event) => {
     event.stopPropagation();

@@ -23,7 +23,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from portable_store import FONT_SIZES, Store, inside  # noqa: E402
-from portable_tools import allowed_to_run, openai_tools, public_tools, run_tool  # noqa: E402
+from portable_tools import allowed_to_run, openai_tools, public_tools, run_tool, write_prompt  # noqa: E402
 
 CREATE_NO_WINDOW = 0x08000000
 
@@ -668,15 +668,23 @@ class Runtime:
             messages = list(out.get("messages") or [])
             prompt = str(defaults.get("system_prompt") or "")
             skills = self.store.skills_prompt()
-            if skills:
-                prompt = (prompt + "\n\n" + skills).strip() if prompt else skills
+            writes = write_prompt(self.root, self.store.tools())
+            extra = "\n\n".join(part for part in (skills, writes) if part)
+            if extra:
+                prompt = (prompt + "\n\n" + extra).strip() if prompt else extra
             if prompt:
                 if messages and messages[0].get("role") == "system":
                     existing = str(messages[0].get("content") or "").strip()
                     if not existing:
                         messages[0] = {"role": "system", "content": prompt}
-                    elif skills and skills not in existing:
-                        messages[0] = {"role": "system", "content": existing + "\n\n" + skills}
+                    else:
+                        addition = []
+                        if skills and skills not in existing:
+                            addition.append(skills)
+                        if writes and writes not in existing:
+                            addition.append(writes)
+                        if addition:
+                            messages[0] = {"role": "system", "content": existing + "\n\n" + "\n\n".join(addition)}
                 else:
                     messages.insert(0, {"role": "system", "content": prompt})
             out["messages"] = messages
@@ -895,6 +903,24 @@ class Runtime:
         except FileNotFoundError:
             fallback = None
         return self.store.thinking_modes(label, fallback)
+
+    def pick_skill_folder(self) -> str:
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError("this Python cannot open a folder dialog") from exc
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            root.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        try:
+            chosen = filedialog.askdirectory(parent=root, title="Choose a skill folder with SKILL.md")
+        finally:
+            root.destroy()
+        return str(Path(chosen).resolve()) if chosen else ""
 
     def pick_attachment_paths(self) -> list[str]:
         try:
@@ -1370,6 +1396,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/pick-attachments":
             paths = host.pick_attachment_paths()
             return self._json(200, {"files": host.attach_picked_files(paths)})
+        if path == "/api/skills/import":
+            folder = host.pick_skill_folder()
+            if not folder:
+                data = host.store.skills()
+                data["cancelled"] = True
+                return self._json(200, data)
+            return self._json(200, host.store.import_skill_folder(folder))
         if path == "/api/attachments/from-path":
             body = self._read_json()
             try:

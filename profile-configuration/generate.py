@@ -978,6 +978,7 @@ def copy_portable_chat(dist: Path) -> None:
         shutil.copy2(HERE / name, portable / name)
     (dist / "chats").mkdir(parents=True, exist_ok=True)
     (dist / "chats" / "attachments").mkdir(parents=True, exist_ok=True)
+    (dist / "tool-out").mkdir(parents=True, exist_ok=True)
     ui = dist / "ui.json"
     if not ui.is_file():
         ui.write_text("{}\n", encoding="utf-8")

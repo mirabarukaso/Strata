@@ -31,12 +31,14 @@ outside the repo.
 <output>/
   ENV.bat                            shared environment for every start bat
   START.bat                          portable page
-  web/                               Models, Chat, API, Settings; copied from profile-configuration/web
+  web/                               Models, Chat, Skills, API, Settings; copied from profile-configuration/web
   portable/                          page host
   chats/                             shared chat history
   ui.json                            Chat font size, width, last model, port, access
-  tools.json                         tool calling, MCP servers, workspace
-  skills.json                        named skills added to the system prompt
+  tools.json                         tool calling, MCP servers, workspace, write folders
+  tool-out/                          default Chat write folder when Tool workspace is the output folder
+  skills.json                        on/off flags for the skills in skills/
+  skills/<name>/SKILL.md             one folder per skill, plus any extra files
   build-<core>/                      compile objects
   engines/<core>/                    staged exe, CUDA DLLs, BUILD.json
   serve/, tools/, strata_control/, data/
@@ -154,14 +156,30 @@ The CMake flags for the chosen core are added by the generator. You do not type 
    stats shows its average tok/s left of Loading or Loaded. Each model's Setting page changes
    load options, mmproj, context, an optional chat template path, Chat, and Sampling. An empty
    chat template path restores the default template. The Load page shows that path only when
-   the launcher reads a chat template. Settings uses Environment, Display, Tools,
-   Skills, and About. About shows page version 1.0.0 and links to the GitHub repo and the
-   portable docs. Environment can change the default port and LAN access; those take effect on the
-   next `START.bat`. The API page shows `http://127.0.0.1:<port>/inference/v1`. That page can
+   the launcher reads a chat template. Skills is its own page. The list is shared by every
+   model. Each skill lives in `<output>\skills\<name>\SKILL.md`. `skills.json` only stores
+   whether that skill is on. An enabled skill is added to the Chat system prompt. Each row can
+   turn that skill on or off, and opening the row edits the name, description, and instructions.
+   Add skill writes a new folder. Add from folder copies a folder that contains `SKILL.md`,
+   including extra files beside it. A parent folder of several skill folders imports each one.
+   Chat shows the names of the skills that are on. Clicking those names opens the Skills page. Settings uses
+   Environment, Display, Tools, and About. About shows page version 1.0.1 and links to the GitHub
+   repo and the portable docs. Environment can change the default port and LAN access; those take
+   effect on the next `START.bat`. Tools reads and searches stay in the Tool workspace.
+   Empty Tool workspace uses the output folder. Each tool group uses an On/Off slider.
+   Write and edit stay in the listed write folders.
+   Those folders must stay inside the tool workspace. Relative write folders start from that
+   workspace. An empty write-folder list uses `tool-out` in the tool workspace. Program files such
+   as `portable\`, `web\`, `tools.json`, and the start bats stay blocked even if a write folder
+   covers them. Paths are checked after they are made absolute, so `..` and folder aliases cannot
+   leave the allowed folder. The API page shows `http://127.0.0.1:<port>/inference/v1`. That page can
    turn on an API key; the host then generates a random key, and New key replaces it. Compatible
    API calls need `Authorization: Bearer` or `x-api-key` while the key is on. The Chat page does
    not use the key. `GET /health` stays open. Chat uses that model's Setting, including the
-   system prompt, Skills, sampling, and reasoning values. External API calls use only the
+   system prompt, sampling, and reasoning values, then adds the enabled Skills. When
+   `write_file` or `edit_file` is allowed to run, Chat also appends the tool workspace
+   and the write folders to that system prompt. A custom system prompt keeps its text,
+   and those folders are added at the end. External API calls use only the
    fields in the request; omitted fields keep the model default. `/props` reports the loaded
    model as `model` and `model_alias`. API requests and replies use UTF-8. Load and
    serve output stays in the `START.bat` window. A model's `START.bat` still loads the engine

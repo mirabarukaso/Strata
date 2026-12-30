@@ -1,4 +1,7 @@
-"""Built-in Chat tools for the portable page. Paths stay inside the tool workspace."""
+"""Built-in Chat tools for the portable page. Reads stay in the tool workspace.
+
+Writes must also land in a write folder, and program files stay blocked.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +16,30 @@ from pathlib import Path
 
 CREATE_NO_WINDOW = 0x08000000
 SKIP_DIRS = {".git", "node_modules", "build", "dist", "__pycache__", ".venv"}
+DEFAULT_WRITE_DIR = "tool-out"
+WRITE_DENY_DIRS = {
+    "portable",
+    "web",
+    "engines",
+    "serve",
+    "tools",
+    "strata_control",
+    "data",
+    ".venv",
+    "state",
+    "cache",
+    "tmp",
+    "config",
+    "models",
+}
+WRITE_DENY_FILES = {
+    "start.bat",
+    "env.bat",
+    "tools.json",
+    "skills.json",
+    "mcp-config.json",
+    "ui.json",
+}
 
 BUILTIN_TOOLS = [
     {
@@ -86,7 +113,7 @@ BUILTIN_TOOLS = [
         "name": "write_file",
         "group": "server",
         "label": "Write file",
-        "description": "Write text to a file in the workspace, creating folders when needed.",
+        "description": "Write text to a file in an allowed write folder, creating folders when needed. Program files stay blocked.",
         "shown": "path",
         "parameters": {
             "type": "object",
@@ -101,7 +128,7 @@ BUILTIN_TOOLS = [
         "name": "edit_file",
         "group": "server",
         "label": "Edit file",
-        "description": "Replace one exact string in a workspace file.",
+        "description": "Replace one exact string in a file inside an allowed write folder. Program files stay blocked.",
         "shown": "path",
         "parameters": {
             "type": "object",
@@ -202,6 +229,30 @@ def tool_by_name(name: str) -> dict | None:
     return next((item for item in BUILTIN_TOOLS if item["name"] == name), None)
 
 
+def write_tools_allowed(settings: dict) -> bool:
+    return allowed_to_run(settings, "write_file") or allowed_to_run(settings, "edit_file")
+
+
+def write_prompt(root: Path, settings: dict) -> str:
+    if not write_tools_allowed(settings):
+        return ""
+    workspace = workspace_root(root, settings)
+    try:
+        folders = write_roots(workspace, settings)
+    except ValueError:
+        folders = []
+    lines = [
+        f"Tool workspace: {workspace}",
+        "Write folders:",
+    ]
+    if folders:
+        lines.extend(f"- {folder}" for folder in folders)
+    else:
+        lines.append("- none")
+    lines.append("Reads stay in the tool workspace. write_file and edit_file only write inside the write folders. Program files stay blocked.")
+    return "\n".join(lines)
+
+
 def openai_tools(settings: dict) -> list[dict]:
     if not settings.get("enabled"):
         return []
@@ -273,6 +324,7 @@ def public_tools(settings: dict, mcp_status: dict | None = None) -> dict:
         "enabled": bool(settings.get("enabled")),
         "permission_mode": settings.get("permission_mode") or "auto",
         "workspace": settings.get("workspace") or "",
+        "write_roots": list(settings.get("write_roots") or []),
         "mcp_enabled": bool(settings.get("mcp_enabled")),
         "mcp_servers": settings.get("mcp_servers") or {},
         "groups": groups,
@@ -307,21 +359,85 @@ def allowed_to_run(settings: dict, name: str) -> bool:
     return name in set(settings.get("always_allow") or [])
 
 
+def canonical_path(raw, base: Path | None = None) -> Path:
+    text = str(raw if raw is not None else "").strip() or "."
+    path = Path(text).expanduser()
+    if base is not None and not path.is_absolute():
+        path = Path(base) / path
+    absolute = Path(os.path.abspath(str(path)))
+    return Path(os.path.realpath(str(absolute)))
+
+
+def path_key(path: Path) -> str:
+    return os.path.normcase(str(canonical_path(path)))
+
+
+def is_inside(parent: Path, child: Path, *, allow_equal: bool = False) -> bool:
+    parent_key = path_key(parent).rstrip("\\/")
+    child_key = path_key(child)
+    if child_key == parent_key:
+        return allow_equal
+    sep = "\\" if os.name == "nt" else "/"
+    return child_key.startswith(parent_key + sep)
+
+
 def workspace_root(root: Path, settings: dict) -> Path:
     raw = str(settings.get("workspace") or "").strip()
-    path = Path(raw) if raw else Path(root)
-    return path.expanduser().resolve()
+    return canonical_path(raw or root)
 
 
 def resolve_in_workspace(workspace: Path, raw: str) -> Path:
-    text = str(raw or "").strip() or "."
-    path = Path(text)
-    if not path.is_absolute():
-        path = workspace / path
-    resolved = path.resolve()
-    if resolved != workspace and workspace not in resolved.parents:
+    workspace = canonical_path(workspace)
+    resolved = canonical_path(raw, base=workspace)
+    if not is_inside(workspace, resolved, allow_equal=True):
         raise ValueError(f"{resolved} is outside the tool workspace")
     return resolved
+
+
+def write_roots(workspace: Path, settings: dict) -> list[Path]:
+    workspace = canonical_path(workspace)
+    raw = settings.get("write_roots") or []
+    items = [str(item).strip() for item in raw if str(item).strip()] if isinstance(raw, list) else []
+    if not items:
+        items = [DEFAULT_WRITE_DIR]
+    roots = []
+    for item in items:
+        folder = canonical_path(item, base=workspace)
+        if not is_inside(workspace, folder, allow_equal=True):
+            raise ValueError(f"{folder} is outside the tool workspace")
+        roots.append(folder)
+    return roots
+
+
+def write_denied(root: Path, path: Path) -> bool:
+    root = canonical_path(root)
+    path = canonical_path(path)
+    if not is_inside(root, path, allow_equal=True):
+        return False
+    root_key = path_key(root).rstrip("\\/")
+    rel_text = path_key(path)[len(root_key) :].lstrip("\\/")
+    parts = Path(rel_text).parts if rel_text else ()
+    if not parts:
+        return True
+    head = parts[0].casefold()
+    if head in {name.casefold() for name in WRITE_DENY_DIRS} or head.startswith("build-"):
+        return True
+    if len(parts) == 1:
+        name = parts[0].casefold()
+        if name in {item.casefold() for item in WRITE_DENY_FILES} or name.endswith(".bat"):
+            return True
+    return False
+
+
+def resolve_write_path(root: Path, workspace: Path, settings: dict, raw: str) -> Path:
+    path = resolve_in_workspace(workspace, raw)
+    allowed = write_roots(workspace, settings)
+    if not any(is_inside(folder, path) for folder in allowed):
+        names = ", ".join(str(folder) for folder in allowed) or DEFAULT_WRITE_DIR
+        raise ValueError(f"{path} is outside the write folders: {names}")
+    if write_denied(root, path):
+        raise ValueError(f"{path} is a protected program file")
+    return path
 
 
 def run_tool(name: str, arguments, *, root: Path, store, runtime, settings: dict) -> str:
@@ -341,6 +457,7 @@ def run_tool(name: str, arguments, *, root: Path, store, runtime, settings: dict
                 {
                     "root": str(root),
                     "workspace": str(workspace),
+                    "write_roots": [str(path) for path in write_roots(workspace, settings)],
                     "loaded": getattr(runtime, "loaded", ""),
                     "context": getattr(runtime, "context", None),
                     "vision": bool(getattr(runtime, "vision", False)),
@@ -354,12 +471,12 @@ def run_tool(name: str, arguments, *, root: Path, store, runtime, settings: dict
         if name == "read_media":
             return _read_media(workspace, args)
         if name == "write_file":
-            path = resolve_in_workspace(workspace, str(args.get("path") or ""))
+            path = resolve_write_path(root, workspace, settings, str(args.get("path") or ""))
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(str(args.get("content") or ""), encoding="utf-8")
             return f"wrote {path}"
         if name == "edit_file":
-            return _edit_file(workspace, args)
+            return _edit_file(root, workspace, settings, args)
         if name == "grep_search":
             return _grep_search(workspace, args)
         if name == "file_glob_search":
@@ -402,8 +519,8 @@ def _read_media(workspace: Path, args: dict) -> str:
     return _read_file(workspace, {"path": str(path)})
 
 
-def _edit_file(workspace: Path, args: dict) -> str:
-    path = resolve_in_workspace(workspace, str(args.get("path") or ""))
+def _edit_file(root: Path, workspace: Path, settings: dict, args: dict) -> str:
+    path = resolve_write_path(root, workspace, settings, str(args.get("path") or ""))
     text = path.read_text(encoding="utf-8")
     old = str(args.get("old_string") or "")
     new = str(args.get("new_string") or "")
