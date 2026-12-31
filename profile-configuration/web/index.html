@@ -53,9 +53,74 @@
       <section id="page-models" class="page" hidden>
         <div class="page-head">
           <h1>Models</h1>
-          <input id="model-find" type="search" placeholder="Find in your models">
+          <div class="page-head-actions">
+            <input id="model-find" type="search" placeholder="Find in your models">
+            <button type="button" id="model-add" class="btn primary">Add model</button>
+          </div>
         </div>
         <p id="model-summary" class="quiet"></p>
+        <div id="model-add-panel" class="card model-add" hidden>
+          <h2>Add model</h2>
+          <p class="help">Uses a backend already compiled into this output folder. The model file stays where it is.</p>
+          <div class="field">
+            <label for="add-core">Backend</label>
+            <select id="add-core"></select>
+            <p id="add-core-note" class="help"></p>
+          </div>
+          <div class="field">
+            <label for="add-model">Model path</label>
+            <div class="path-row">
+              <input id="add-model" type="text">
+              <button type="button" id="add-model-browse" class="btn">Browse</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="add-label">Custom label</label>
+            <input id="add-label" type="text">
+          </div>
+          <div class="field">
+            <label for="add-context">Context</label>
+            <input id="add-context" type="text">
+            <p class="help">32k is 32768 tokens. 256k is 262144 tokens. 1M is 1048576 tokens.</p>
+          </div>
+          <div class="field" id="add-kv-field">
+            <label for="add-kv">KV format</label>
+            <select id="add-kv"></select>
+          </div>
+          <div class="field" id="add-effort-field">
+            <label for="add-effort">Effort</label>
+            <select id="add-effort"></select>
+          </div>
+          <div class="field">
+            <label for="add-mmproj">mmproj path (optional)</label>
+            <div class="path-row">
+              <input id="add-mmproj" type="text">
+              <button type="button" id="add-mmproj-browse" class="btn">Browse</button>
+            </div>
+            <p class="help">Leave empty for text-only start.</p>
+          </div>
+          <div class="field" id="add-vision-field">
+            <label for="add-vision">Vision</label>
+            <select id="add-vision"></select>
+          </div>
+          <div class="field" id="add-mtp-field">
+            <label for="add-mtp">MTP</label>
+            <select id="add-mtp"></select>
+          </div>
+          <div class="field">
+            <label for="add-template">Chat template</label>
+            <input id="add-template" type="text">
+          </div>
+          <div class="field">
+            <label for="add-arch">Compiled CUDA arch</label>
+            <input id="add-arch" type="text">
+          </div>
+          <div class="model-add-actions">
+            <button type="button" id="add-submit" class="btn primary">Add</button>
+            <button type="button" id="add-cancel" class="btn">Cancel</button>
+          </div>
+          <p id="add-note" class="quiet"></p>
+        </div>
         <div id="model-list" class="model-list"></div>
       </section>
       <section id="page-model-settings" class="page settings-page" hidden>
@@ -434,7 +499,12 @@
             <div class="settings-section" data-section="about" hidden>
               <div class="field" data-search="about version">
                 <label>Page version</label>
-                <p id="page-version">1.0.1</p>
+                <p id="page-version">1.1.0</p>
+              </div>
+              <div class="field" data-search="backends engines version">
+                <label>Backends</label>
+                <div id="about-backends" class="backend-list"></div>
+                <p class="help">START.bat checks each staged engine and records its type and version here.</p>
               </div>
               <div class="field" data-search="github repository">
                 <label>Repository</label>

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -96,6 +97,103 @@ def say(text: str, source: str = "host") -> None:
         if raw == "":
             continue
         print(f"{stamp} [{source}] {raw}", flush=True)
+
+
+VERSION_TIMEOUT = 20
+
+
+def probe_backend(folder: Path) -> dict:
+    """Read BUILD.json and ask the staged exe for --version. Does not load a model."""
+    stamp_path = folder / "BUILD.json"
+    try:
+        stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return {
+            "core": folder.name,
+            "program": "",
+            "exe": "",
+            "cuda_arch": "",
+            "backend": "",
+            "geometry": "",
+            "ok": False,
+            "version": "",
+            "error": str(exc),
+        }
+    if not isinstance(stamp, dict):
+        stamp = {}
+    exe_name = str(stamp.get("exe") or "")
+    item = {
+        "core": str(stamp.get("core") or folder.name),
+        "program": str(stamp.get("program") or ""),
+        "exe": exe_name,
+        "cuda_arch": str(stamp.get("cuda_arch") or ""),
+        "backend": str(stamp.get("backend") or ""),
+        "geometry": str(stamp.get("geometry") or ""),
+        "ok": False,
+        "version": "",
+        "error": "",
+    }
+    exe = folder / exe_name if exe_name else None
+    if exe is None or not exe.is_file():
+        item["error"] = f"{exe_name or 'engine'} is missing"
+        return item
+    env = os.environ.copy()
+    env["PATH"] = str(folder) + os.pathsep + env.get("PATH", "")
+    try:
+        done = subprocess.run(
+            [str(exe), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=VERSION_TIMEOUT,
+            cwd=str(folder),
+            env=env,
+        )
+    except subprocess.TimeoutExpired:
+        item["error"] = "--version timed out"
+        return item
+    except OSError as exc:
+        item["error"] = str(exc)
+        return item
+    text = ((done.stdout or "") + "\n" + (done.stderr or "")).strip()
+    line = next((part.strip() for part in text.splitlines() if part.strip()), "")
+    if done.returncode != 0:
+        item["error"] = line or f"--version exited {done.returncode}"
+        return item
+    item["ok"] = True
+    item["version"] = line
+    return item
+
+
+def check_backends(root: Path) -> dict:
+    """Probe every staged engine and write <root>/state/backends.json."""
+    root = Path(root)
+    engines = root / "engines"
+    found = []
+    if engines.is_dir():
+        for folder in sorted(engines.iterdir(), key=lambda path: path.name.lower()):
+            if folder.is_dir() and (folder / "BUILD.json").is_file():
+                found.append(probe_backend(folder))
+    data = {"checked": time.time(), "backends": found}
+    state = root / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "backends.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
+    return data
+
+
+def print_backends(data: dict) -> None:
+    rows = data.get("backends") if isinstance(data, dict) else None
+    if not rows:
+        say("no staged backend in this output folder", "backends")
+        return
+    for item in rows:
+        core = item.get("core") or "?"
+        if item.get("ok"):
+            bits = [core, item.get("program") or "", item.get("version") or ""]
+            if item.get("cuda_arch"):
+                bits.append("arch " + str(item["cuda_arch"]))
+            say(" ".join(part for part in bits if part), "backends")
+        else:
+            say(f"{core}: {item.get('error') or 'check failed'}", "backends")
 
 
 SUPPORTED_PARAMETERS = [
@@ -201,6 +299,9 @@ class Runtime:
         self.loaded = ""
         self.loading = ""
         self.load_error = ""
+        self.adding = False
+        self.add_error = ""
+        self.backends = {"checked": 0, "backends": []}
         self.context = None
         self.vision = False
         self.generation_lock = threading.Lock()
@@ -222,6 +323,9 @@ class Runtime:
             "loaded": self.loaded,
             "loading": self.loading,
             "load_error": self.load_error,
+            "adding": self.adding,
+            "add_error": self.add_error,
+            "backends": self.backends,
             "context": self.context,
             "vision": self.vision,
             "ui": ui,
@@ -517,6 +621,138 @@ class Runtime:
             self.loaded = ""
             self.context = None
             self.vision = False
+
+    def refresh_backends(self) -> dict:
+        self.backends = check_backends(self.root)
+        return self.backends
+
+    def model_form(self, core: str = "", model: str = "") -> dict:
+        from catalog import engine, launch_of, start_choices, start_defaults
+        from check import choose_start_core, detect_model_core, staged_start_cores
+
+        cores = staged_start_cores(self.root)
+        picked = choose_start_core(self.root, model, core)
+        chosen = str(picked.get("core") or (cores[0] if cores else ""))
+        if chosen and chosen not in cores:
+            chosen = cores[0] if cores else ""
+        form = start_defaults(chosen) if chosen else {}
+        if model:
+            form["model"] = model
+        spec = engine(chosen) if chosen else {}
+        fields = list(spec.get("start_fields") or ())
+        if "cuda_arch" not in fields:
+            fields = ["cuda_arch"] + fields
+        return {
+            "cores": [
+                {
+                    "core": name,
+                    "title": launch_of(name)["title"],
+                    "program": launch_of(name)["program"],
+                    "fields": ["cuda_arch"] + [key for key in engine(name)["start_fields"] if key != "port"],
+                    "choices": {key: list(values) for key, values in start_choices(name).items()},
+                    "defaults": start_defaults(name),
+                    "cuda_arch": str((picked.get("cuda_arch") if name == chosen else "") or ""),
+                }
+                for name in cores
+            ],
+            "core": chosen,
+            "fields": fields,
+            "defaults": form,
+            "choices": {key: list(values) for key, values in start_choices(chosen).items()} if chosen else {},
+            "detected": detect_model_core(model) if model else {"core": None, "architecture": "", "note": ""},
+            "note": picked.get("note") or "",
+            "cuda_arch": picked.get("cuda_arch") or "",
+        }
+
+    def add_model(self, raw: dict) -> dict:
+        from catalog import engine, start_defaults
+        from check import staged_start_cores
+        from generate import slug, write_start_files
+
+        if not isinstance(raw, dict):
+            raise ValueError("model form is missing")
+        core = str(raw.get("core") or "").strip()
+        staged = staged_start_cores(self.root)
+        if core not in staged:
+            raise ValueError(f"{core or 'that core'} is not a staged model backend in this output folder")
+        spec = engine(core)
+        if not spec.get("start_fields"):
+            raise ValueError(f"{core} is a support core, not a model engine")
+        profile = start_defaults(core)
+        for key in ("model", "label", "context", "kv", "effort", "mmproj", "chat_template", "vision", "mtp", "cuda_arch"):
+            if key in raw and raw.get(key) is not None:
+                profile[key] = raw.get(key)
+        profile["core"] = core
+        profile["port"] = str(self.port or profile.get("port") or "8080")
+        model = str(profile.get("model") or "").strip()
+        if not model:
+            raise ValueError("model path is missing")
+        if not Path(model).expanduser().exists():
+            raise FileNotFoundError(f"model path not found: {model}")
+        label = slug(str(profile.get("label") or Path(model).stem))
+        home = self.store.model_home(label)
+        if (home / "config.json").is_file():
+            raise ValueError(f"{label} is already in this output folder")
+        os.environ["STRATA_PORTABLE_ROOT"] = str(self.root)
+        os.environ["STRATA_PORTABLE_DIST"] = str(self.root)
+        written = write_start_files(self.root, profile)
+        return {"label": written["label"], "home": str(written["home"])}
+
+    def start_add_model(self, raw: dict) -> None:
+        with self.lock:
+            if self.adding:
+                raise RuntimeError("a model is already being added")
+            self.adding = True
+            self.add_error = ""
+        worker = threading.Thread(target=self._add_model_worker, args=(raw,), daemon=True)
+        worker.start()
+
+    def _add_model_worker(self, raw: dict) -> None:
+        try:
+            written = self.add_model(raw)
+            say(f"added {written['label']}", "host")
+            with self.lock:
+                self.add_error = ""
+        except Exception as exc:  # noqa: BLE001
+            with self.lock:
+                self.add_error = str(exc)
+            say(f"add model failed: {exc}", "host")
+        finally:
+            with self.lock:
+                self.adding = False
+
+    def remove_model(self, label: str) -> None:
+        home = self.store.model_home(label)
+        if not home.is_dir() or not (home / "config.json").is_file():
+            raise FileNotFoundError(f"model is missing: {label}")
+        if self.loaded == label or self.loading == label:
+            self.unload()
+        shutil.rmtree(home)
+        say(f"removed {label} from this output folder", "host")
+
+    def pick_model_path(self) -> str:
+        return self._pick_file("Choose a model file")
+
+    def pick_mmproj_path(self) -> str:
+        return self._pick_file("Choose an mmproj file")
+
+    def _pick_file(self, title: str) -> str:
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError("this Python cannot open a file dialog") from exc
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            root.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        try:
+            chosen = filedialog.askopenfilename(parent=root, title=title)
+        finally:
+            root.destroy()
+        return str(Path(chosen).resolve()) if chosen else ""
 
     def _start_serve(self, label: str, config: Path) -> None:
         python = venv_python(self.root)
@@ -1291,6 +1527,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(host.web / path[len("/web/") :])
         if path == "/api/state":
             return self._json(200, host.state())
+        if path == "/api/backends":
+            return self._json(200, host.backends)
+        if path == "/api/model-form":
+            query = parse_qs(parsed.query)
+            return self._json(
+                200,
+                host.model_form(query.get("core", [""])[0], query.get("model", [""])[0]),
+            )
         if path == "/api/context":
             wanted = parse_qs(parsed.query).get("model", [""])[0]
             return self._json(200, host.context_stats(wanted))
@@ -1381,6 +1625,13 @@ class Handler(BaseHTTPRequestHandler):
             label = str(body.get("label") or "")
             host.load_model(label)
             return self._json(200, host.state())
+        if path == "/api/models":
+            host.start_add_model(self._read_json())
+            return self._json(202, host.state())
+        if path == "/api/pick-model":
+            return self._json(200, {"path": host.pick_model_path()})
+        if path == "/api/pick-mmproj":
+            return self._json(200, {"path": host.pick_mmproj_path()})
         if path == "/api/unload":
             host.unload()
             return self._json(200, host.state())
@@ -1513,6 +1764,9 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/attachments/"):
             host.store.remove_attachment(path.split("/")[-1])
             return self._json(200, {"ok": True})
+        if path.startswith("/api/models/"):
+            host.remove_model(path.split("/")[3])
+            return self._json(200, host.state())
         self._json(404, {"error": "not found"})
 
     def _load_bg(self, label: str) -> None:
@@ -1686,6 +1940,8 @@ def main(argv: list[str] | None = None) -> int:
     global RUNTIME
     root = output_root()
     RUNTIME = Runtime(root)
+    backends = RUNTIME.refresh_backends()
+    print_backends(backends)
     ui = RUNTIME.store.ui()
     access = RUNTIME.store.ui().get("access") or "local"
     bind = "0.0.0.0" if access == "lan" else "127.0.0.1"

@@ -6,8 +6,8 @@ and it is not the official installer.
 
 ## Official alignment
 
-Checked on 2026-12-30. This branch is rebased onto official [`Niko1221/Strata`](https://github.com/Niko1221/Strata)
-`main` **0.2.46** / engine **0.1.98** (`60ae5d102`, 2026-12-30). Engine sources under `engine/`,
+Checked on 2026-12-31. This branch is rebased onto official [`Niko1221/Strata`](https://github.com/Niko1221/Strata)
+`main` **0.2.47** / engine **0.1.99** (`03bfd7fa6`, 2026-12-30). Engine sources under `engine/`,
 `include/`, `metal/`, and `sycl/` match official `main`. Portable changes are the path root,
 `CONFIG`, and the output-folder start.
 
@@ -95,11 +95,12 @@ staged in that output directory. A model folder or GGUF header picks the matchin
 CUDA arch from that core's `BUILD.json`. Then generate the start bats. Start generation copies the
 runtime into that folder and creates the uv environment there. The copied `serve` folder does not
 include the official chat page. The window stays usable while that runs. When it finishes, a
-dialog names `<output>\START.bat`. That bat opens the portable page and does not load a model. Models has Load and Stop.
+dialog names `<output>\START.bat`. That bat checks each staged engine, prints the type and version, opens the portable page, and does not load a model. Models has Load, Stop, Add model, and Delete.
+Add model uses a backend already compiled into that output folder and writes the same start files as CONFIG. Delete removes `<output>\models\<label>` only. The GGUF and mmproj stay where they are.
 Chat shows the loaded model, streams replies, and shows a context ring with live tok/s. Models shows a measured
 model's average decode tok/s. Each model's Setting page holds load, mmproj, context, Chat, and Sampling.
 Qwen4 and NemoChonk also keep MTP on that Load page.
-Skills is its own page and is shared by every model. Each skill is a folder under `<output>\skills` with a `SKILL.md` file. Add from folder copies that kind of folder. An enabled skill is added to the Chat system prompt. When write tools are allowed, Chat also appends the tool workspace and write folders to that prompt. Chat shows the names of the skills that are on. Settings lists Environment, Display, Tools, and About. Tools can read the workspace and write only the listed folders inside that workspace. An empty write list uses `tool-out` in the tool workspace. Program files stay blocked. About shows page version 1.0.1.
+Skills is its own page and is shared by every model. Each skill is a folder under `<output>\skills` with a `SKILL.md` file. Add from folder copies that kind of folder. An enabled skill is added to the Chat system prompt. When write tools are allowed, Chat also appends the tool workspace and write folders to that prompt. Chat shows the names of the skills that are on. Settings lists Environment, Display, Tools, and About. Tools can read the workspace and write only the listed folders inside that workspace. An empty write list uses `tool-out` in the tool workspace. Program files stay blocked. About shows page version 1.1.0 and the backends confirmed at start.
 The API page shows `/inference/v1` and can turn on a random API key. Load and switch output stays in
 the `START.bat` window. The page sources stay in `profile-configuration/web`. Official
 `terminal/serve/web` is not used. Each model's `START.bat` still loads that model with the engine `--serve`
@@ -153,9 +154,13 @@ If you later move the GGUF or mmproj, edit the paths in `<output>\models\<label>
 
 ## Chat start
 
-`<output>\START.bat` starts the portable host on `127.0.0.1` and opens the page. It does not load
+`<output>\START.bat` starts the portable host on `127.0.0.1`, checks each staged engine with
+`--version`, writes the result to About, and opens the page. It does not load
 a model. Models lists the generated models in that output folder. Load starts that model's
-`config.json` and `chat-defaults.json`. Stop unloads it. Chat shows the loaded model and cannot
+`config.json` and `chat-defaults.json`. Stop unloads it. Add model can pick a staged backend
+and a local model file; generation writes `<output>\models\<label>` the same way CONFIG Start does.
+Delete on a row needs a second click. If that model is loaded, Delete stops it first. Delete
+removes only `<output>\models\<label>`. The source GGUF and mmproj stay. Chat shows the loaded model and cannot
 switch it. Replies stream in. Drop files on Chat to attach them. A turn sends the system prompt, then that turn's files, then that turn's text. Remove a pending attachment,
 and click a picture or file to preview it. Edit a user message in its bubble. Thinking stays collapsed until opened. Sent pictures and files stay
 visible in history. Chat renders markdown tables and formulas. Click the model name to change
@@ -163,7 +168,7 @@ Chat and Sampling values; leaving that panel saves them. Temperature, Top P, and
 to 1, 0.95, and 20. Other Setting fields use the model default when empty. Chat font size is on the Chat page. Chat history stays in `<output>\chats`
 and is shared by every model. A live reply stays in memory and is written to disk about once a second, then again when the reply ends. Chat shows a context ring and live tok/s. Each model's Setting page holds load,
 Chat, and Sampling. Skills is its own page and is shared by every model. Each skill is a folder with `SKILL.md`. Chat shows the names of the skills that are on. Settings lists Environment, Display, Tools, and About. Tools can read the workspace and write only the listed folders inside that workspace. An empty write list uses `tool-out` in the tool workspace. About shows
-page version 1.0.1 and links to this repo. External clients use `http://127.0.0.1:<port>/inference/v1`. Those calls use the request fields only. API requests and replies use UTF-8. `/props` names the loaded model in `model`. The API page can require a key for those clients. The official
+page version 1.1.0, the backends confirmed at start, and links to this repo. External clients use `http://127.0.0.1:<port>/inference/v1`. Those calls use the request fields only. API requests and replies use UTF-8. `/props` names the loaded model in `model`. The API page can require a key for those clients. The official
 chat page is not used. Load output stays in the `START.bat` window.
 
 ## Engine start

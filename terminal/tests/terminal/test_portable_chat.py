@@ -8,6 +8,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -130,7 +131,11 @@ class PortableChatStore(unittest.TestCase):
         self.assertIn("Tools", page)
         self.assertIn("Skills", page)
         self.assertIn("About", page)
-        self.assertIn("1.0.1", page)
+        self.assertIn("1.1.0", page)
+        self.assertIn("about-backends", page)
+        self.assertIn("Add model", page)
+        self.assertIn("data-model-del", script)
+        self.assertIn("/api/models", script)
         self.assertIn("https://github.com/mirabarukaso/Strata", page)
         self.assertIn("docs/PORTABLE.md", page)
         self.assertIn("page-model-settings", page)
@@ -167,6 +172,8 @@ class PortableChatStore(unittest.TestCase):
         self.assertTrue((web / "vendor" / "katex" / "dist" / "katex.min.js").is_file())
         host = (PROFILE / "portable_host.py").read_text(encoding="utf-8")
         self.assertTrue((PROFILE / "portable_tools.py").is_file())
+        self.assertIn("/api/backends", host)
+        self.assertIn("check_backends", host)
         self.assertIn("127.0.0.1", host)
         self.assertIn("/inference/v1", host)
         self.assertIn("/api/context", host)
@@ -805,3 +812,48 @@ class PortableChatStore(unittest.TestCase):
                         alias.unlink()
                     except OSError:
                         os.rmdir(alias)
+
+    def test_startup_check_records_backend_type_and_version(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            folder = root / "engines" / "glimmer"
+            folder.mkdir(parents=True)
+            (folder / "BUILD.json").write_text(
+                json.dumps(
+                    {
+                        "core": "glimmer",
+                        "program": "strata-glimmer",
+                        "exe": "strata-glimmer.exe",
+                        "cuda_arch": "75",
+                        "backend": "cuda",
+                        "geometry": "",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (folder / "strata-glimmer.exe").write_bytes(b"exe")
+            done = mock.Mock(returncode=0, stdout="strata-glimmer 0.1.99 (muse-glimmer)\n", stderr="")
+            with mock.patch.object(portable_host.subprocess, "run", return_value=done):
+                data = portable_host.check_backends(root)
+            self.assertEqual(data["backends"][0]["core"], "glimmer")
+            self.assertEqual(data["backends"][0]["program"], "strata-glimmer")
+            self.assertEqual(data["backends"][0]["version"], "strata-glimmer 0.1.99 (muse-glimmer)")
+            self.assertTrue(data["backends"][0]["ok"])
+            saved = json.loads((root / "state" / "backends.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["backends"][0]["cuda_arch"], "75")
+
+    def test_delete_model_removes_only_the_output_folder(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            source = root / "weights" / "alpha.gguf"
+            source.parent.mkdir()
+            source.write_bytes(b"gguf")
+            home = root / "models" / "alpha"
+            home.mkdir(parents=True)
+            (home / "config.json").write_text("{}", encoding="utf-8")
+            (home / "profile.json").write_text(json.dumps({"model": str(source)}), encoding="utf-8")
+            runtime = portable_host.Runtime(root)
+            runtime.remove_model("alpha")
+            self.assertFalse(home.exists())
+            self.assertTrue(source.is_file())
+            self.assertEqual(source.read_bytes(), b"gguf")

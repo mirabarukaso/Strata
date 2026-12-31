@@ -62,6 +62,8 @@ def validate_output_dir(text) -> Path:
     if not raw:
         raise ValueError("Set the output directory. It must be outside the repo.")
     path = Path(raw).expanduser().resolve()
+    if HERE.name == "portable":
+        return path
     root = checkout_root().resolve()
     if path == root or root in path.parents:
         raise ValueError(f"{path} is inside the repo. Choose an output directory outside {root}.")

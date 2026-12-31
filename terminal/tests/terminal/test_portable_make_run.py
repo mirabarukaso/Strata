@@ -357,6 +357,10 @@ class PortableProfiles(unittest.TestCase):
             self.assertTrue((dist / "web" / "index.html").is_file())
             self.assertTrue((dist / "portable" / "portable_host.py").is_file())
             self.assertTrue((dist / "portable" / "portable_tools.py").is_file())
+            self.assertTrue((dist / "portable" / "generate.py").is_file())
+            self.assertTrue((dist / "portable" / "catalog.py").is_file())
+            self.assertTrue((dist / "portable" / "check.py").is_file())
+            self.assertTrue((dist / "portable" / "settings.py").is_file())
             self.assertFalse((dist / "serve" / "web").exists())
 
     def test_qwen4_start_uses_local_prepare_and_blocks_on_core_mismatch(self):
@@ -776,6 +780,42 @@ class PortableProfiles(unittest.TestCase):
             self.assertIn("def ", copied)
             self.assertFalse((dist / "serve" / "web").exists())
             self.assertTrue((REPO / "terminal" / "serve" / "web" / "index.html").is_file())
+
+    def test_copied_output_keeps_runtime_when_the_checkout_is_absent(self):
+        with tempfile.TemporaryDirectory() as raw:
+            dist = Path(raw) / "out"
+            for name in ("serve", "tools", "strata_control"):
+                (dist / name).mkdir(parents=True)
+            (dist / "serve" / "server.py").write_text("copied", encoding="utf-8")
+            (dist / "requirements.txt").write_text("ok\n", encoding="utf-8")
+            with mock.patch.object(generate, "checkout_root", return_value=Path(raw) / "missing-checkout"), \
+                    mock.patch.object(generate, "ensure_uv_venv"):
+                generate.ensure_runtime(dist)
+            self.assertEqual((dist / "serve" / "server.py").read_text(encoding="utf-8"), "copied")
+            self.assertFalse((dist / "serve" / "web").exists())
+
+    def test_copied_portable_folder_can_refresh_the_page_files(self):
+        with tempfile.TemporaryDirectory() as raw:
+            dist = Path(raw) / "out"
+            portable = dist / "portable"
+            web = dist / "web"
+            portable.mkdir(parents=True)
+            web.mkdir()
+            (web / "index.html").write_text("page", encoding="utf-8")
+            for name in (
+                "portable_host.py",
+                "portable_store.py",
+                "portable_tools.py",
+                "generate.py",
+                "catalog.py",
+                "check.py",
+                "settings.py",
+            ):
+                (portable / name).write_text(name, encoding="utf-8")
+            with mock.patch.object(generate, "HERE", portable):
+                generate.copy_portable_chat(dist)
+            self.assertEqual((web / "index.html").read_text(encoding="utf-8"), "page")
+            self.assertEqual((portable / "generate.py").read_text(encoding="utf-8"), "generate.py")
 
 
 if __name__ == "__main__":

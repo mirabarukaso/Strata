@@ -4,8 +4,8 @@ This page is the spec for the `portable` branch. The cover page is [README.md](.
 The file-level change list is [PORTABLE_CHANGES.md](PORTABLE_CHANGES.md). Official install docs
 stay on [INSTALL.md](INSTALL.md) and [SOURCE_INSTALL.md](SOURCE_INSTALL.md).
 
-Checked on 2026-12-30. The tree is rebased onto official `main` 0.2.46 / engine 0.1.98
-(`60ae5d102`). Engine sources match that official commit. Model support follows official `main`.
+Checked on 2026-12-31. The tree is rebased onto official `main` 0.2.47 / engine 0.1.99
+(`03bfd7fa6`). Engine sources match that official commit. Model support follows official `main`.
 
 The branch keeps a source checkout, locally built engine cores, and a copyable output folder
 outside the repo. It does not ship the Tauri app or the NSIS installer, and it does not run `setup.py`.
@@ -32,7 +32,7 @@ outside the repo.
   ENV.bat                            shared environment for every start bat
   START.bat                          portable page
   web/                               Models, Chat, Skills, API, Settings; copied from profile-configuration/web
-  portable/                          page host
+  portable/                          page host and the generator copies used by Models Add
   chats/                             shared chat history
   ui.json                            Chat font size, width, last model, port, access
   tools.json                         tool calling, MCP servers, workspace, write folders
@@ -134,8 +134,13 @@ The CMake flags for the chosen core are added by the generator. You do not type 
    include the official chat page. Start generation runs off the window thread, so the
    profile window stays usable while tokenizer extract and Qwen4 prepare run. When it finishes,
    a dialog names the Chat start bat.
-6. Run `<output>\START.bat`. The page opens on `127.0.0.1` and does not load a model. Models
-   lists generated models with Load and Stop. Chat shows the loaded model and cannot switch it.
+6. Run `<output>\START.bat`. The host checks each staged engine in `<output>\engines` with
+   `--version`, writes the type and version to `<output>\state\backends.json`, prints them in
+   the START.bat window, and opens the page on `127.0.0.1`. A failed check is shown and does
+   not stop the page. The page does not load a model. Models
+   lists generated models with Load, Stop, Add model, and Delete. Add model uses a backend
+   already staged in that folder and reuses the CONFIG Start generator. Delete removes
+   `<output>\models\<label>` only. The source GGUF and mmproj stay. Chat shows the loaded model and cannot switch it.
    Replies stream in, files can be dropped on Chat, pending attachments can be removed, and
    sent pictures and files stay visible in history. Click a picture or file to preview it in
    the Chat page. A Chat turn sends that model's system prompt, then that turn's files, then
@@ -149,7 +154,7 @@ The CMake flags for the chosen core are added by the generator. You do not type 
    names token lengths shows those lengths; otherwise the menu shows the level names only.
    The attach button can choose files on this PC. History opens a second list beside that
    menu with the last 10 chosen paths. A missing file is reported as no longer available.
-   Deleting a chat, a pending attachment, an MCP server, or a skill shows a red confirm
+   Deleting a chat, a pending attachment, an MCP server, a skill, or a generated model shows a red confirm
    icon, then deletes on the second click. Chat history stays in `<output>\chats`
    and is shared across models. While a reply streams, the live chat stays in memory and
    is written to disk about once a second, then again when the reply ends. Chat shows a context ring and live tok/s. A model that has Chat decode
@@ -163,7 +168,8 @@ The CMake flags for the chosen core are added by the generator. You do not type 
    Add skill writes a new folder. Add from folder copies a folder that contains `SKILL.md`,
    including extra files beside it. A parent folder of several skill folders imports each one.
    Chat shows the names of the skills that are on. Clicking those names opens the Skills page. Settings uses
-   Environment, Display, Tools, and About. About shows page version 1.0.1 and links to the GitHub
+   Environment, Display, Tools, and About. About shows page version 1.1.0, the backends
+   confirmed at start, and links to the GitHub
    repo and the portable docs. Environment can change the default port and LAN access; those take
    effect on the next `START.bat`. Tools reads and searches stay in the Tool workspace.
    Empty Tool workspace uses the output folder. Each tool group uses an On/Off slider.
@@ -242,7 +248,11 @@ GGUF stays the PLE file when that file holds the table. Nothing is downloaded.
 
 Shared files stay at the output root: engines, the uv environment, runtime copies, cache, and
 `ENV.bat`. The copied `serve` folder keeps the Python server files and leaves out `serve/web`.
-Chat files live in `<output>\web` and `<output>\portable`. The repo keeps the page sources in
+Chat files live in `<output>\web` and `<output>\portable`. Start copies the page host and the
+generator files `generate.py`, `catalog.py`, `check.py`, and `settings.py` into
+`<output>\portable`. Tokenizer extract and Qwen4 prepare use `<output>\tools` and
+`<output>\strata_control` when those folders exist, so a copied output folder can add a model
+without the source checkout. The repo keeps the page sources in
 `profile-configuration/web`. Shared history lives in `<output>\chats`.
 Each model keeps its own folder under `<output>\models\<label>`, with that model's
 start bats, configs, `chat-defaults.json`, tokenizer, and Qwen4 prepare cache.
@@ -377,7 +387,7 @@ Recorded during planning, then used for this branch.
 
 ## Rebase onto `main`
 
-This tree is rebased onto official `main` 0.2.46 / engine 0.1.98 (`60ae5d102`).
+This tree is rebased onto official `main` 0.2.47 / engine 0.1.99 (`03bfd7fa6`).
 Replay later rebases with [`.cursor/skills/portable-build/SKILL.md`](../.cursor/skills/portable-build/SKILL.md)
 and the module list in [`.cursor/skills/portable-build/modules.md`](../.cursor/skills/portable-build/modules.md).
 

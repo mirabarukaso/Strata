@@ -12,6 +12,10 @@ const state = {
   sending: false,
   settingsModel: "",
   modelsKey: "",
+  adding: false,
+  addError: "",
+  backends: [],
+  addForm: null,
   chatsKey: "",
   context: null,
   effort: "default",
@@ -94,6 +98,7 @@ function showPage(page) {
   if (page === "api") fillApiPage();
   if (page === "skills") fillSkillsPage();
   if (page === "settings") fillSettingsPage();
+  if (page === "models") fillAboutBackends();
   if (page === "model-settings") fillModelSettingsPage();
 }
 
@@ -256,6 +261,8 @@ function renderModelsPage() {
     loaded: state.loaded,
     loading: state.loading,
     error: state.loadError,
+    adding: state.adding,
+    addError: state.addError,
     models: state.models.map((item) => [item.label, item.decode_tok_s, item.loaded, item.context, item.vision, item.program, item.launcher]),
   });
   if (key === state.modelsKey) return;
@@ -265,7 +272,9 @@ function renderModelsPage() {
     .sort((a, b) => Number(b.loaded) - Number(a.loaded) || a.name.localeCompare(b.name));
   $("model-count").textContent = String(state.models.length);
   const loaded = state.models.find((item) => item.label === state.loaded);
-  if (state.loading) $("model-summary").textContent = "Loading " + state.loading + "…";
+  if (state.adding) $("model-summary").textContent = "Adding a model…";
+  else if (state.addError) $("model-summary").textContent = state.addError;
+  else if (state.loading) $("model-summary").textContent = "Loading " + state.loading + "…";
   else if (state.loadError) $("model-summary").textContent = state.loadError;
   else if (loaded) $("model-summary").textContent = loaded.name + " is loaded. Chat and the API use this model.";
   else $("model-summary").textContent = state.models.length ? "No model is loaded. Load one to start Chat or the API." : "No generated model in this folder yet.";
@@ -291,9 +300,10 @@ function renderModelsPage() {
         </div>
         ${speedHtml}
         ${status}
-        <div>
+        <div class="model-actions">
           ${action}
           <button type="button" class="btn" data-model-settings="${item.label}">Setting</button>
+          <button type="button" class="btn" data-model-del="${item.label}" title="Delete">Delete</button>
         </div>
       </div>`;
     })
@@ -724,6 +734,9 @@ async function refresh() {
   state.loaded = data.loaded || "";
   state.loading = data.loading || "";
   state.loadError = data.load_error || "";
+  state.adding = Boolean(data.adding);
+  state.addError = data.add_error || "";
+  state.backends = (data.backends && data.backends.backends) || [];
   state.port = data.port || state.port;
   state.access = data.access || (data.ui && data.ui.access) || "local";
   state.chats = data.chats || [];
@@ -731,6 +744,7 @@ async function refresh() {
   if (!state.settingsModel) state.settingsModel = state.loaded || (state.models[0] && state.models[0].label) || "";
   applyUi(data.ui, data.font);
   renderModelsPage();
+  fillAboutBackends();
   renderLoadedModel();
   renderChats();
   renderSkillCount();
@@ -951,10 +965,134 @@ function fillEnvSettings() {
   $("set-access").value = (state.ui && state.ui.access) || state.access || "local";
 }
 
+function fillAboutBackends() {
+  const box = $("about-backends");
+  if (!box) return;
+  const rows = state.backends || [];
+  if (!rows.length) {
+    box.innerHTML = '<p class="quiet">No staged backend in this output folder.</p>';
+    return;
+  }
+  box.innerHTML = rows
+    .map((item) => {
+      const status = item.ok ? escapeText(item.version || "version unknown") : escapeText(item.error || "check failed");
+      const meta = [item.program, item.backend, item.cuda_arch ? "arch " + item.cuda_arch : "", item.geometry]
+        .filter(Boolean)
+        .join(" · ");
+      return `<div class="backend-row">
+        <div class="backend-name">${escapeText(item.core || "")}</div>
+        <div class="backend-meta">${escapeText(meta)}</div>
+        <div class="backend-meta">${status}</div>
+      </div>`;
+    })
+    .join("");
+}
+
 async function fillSettingsPage() {
   fillEnvSettings();
+  fillAboutBackends();
   await fillToolsPage();
   showSettingsSection(state.settingsSection);
+}
+
+function fillSelect(id, values, current) {
+  const el = $(id);
+  el.innerHTML = (values || [])
+    .map((value) => `<option value="${escapeText(value)}">${escapeText(value || "default")}</option>`)
+    .join("");
+  if (current != null) el.value = current;
+}
+
+function currentAddCore() {
+  return (state.addForm && state.addForm.cores || []).find((item) => item.core === $("add-core").value) || null;
+}
+
+function applyAddCore(core) {
+  const item = (state.addForm.cores || []).find((row) => row.core === core) || state.addForm.cores[0];
+  if (!item) return;
+  $("add-core").value = item.core;
+  const fields = new Set(item.fields || []);
+  $("add-kv-field").hidden = !fields.has("kv");
+  $("add-effort-field").hidden = !fields.has("effort");
+  $("add-vision-field").hidden = !fields.has("vision");
+  $("add-mtp-field").hidden = !fields.has("mtp");
+  fillSelect("add-kv", (item.choices && item.choices.kv) || [""], item.defaults.kv || "");
+  fillSelect("add-effort", (item.choices && item.choices.effort) || [""], item.defaults.effort || "");
+  fillSelect("add-vision", (item.choices && item.choices.vision) || ["off"], item.defaults.vision || "off");
+  fillSelect("add-mtp", (item.choices && item.choices.mtp) || ["auto"], item.defaults.mtp || "auto");
+  if (!$("add-context").value) $("add-context").value = item.defaults.context || "";
+  $("add-arch").value = item.cuda_arch || item.defaults.cuda_arch || $("add-arch").value || "75";
+}
+
+async function openAddModel() {
+  const form = await api("/api/model-form");
+  state.addForm = form;
+  if (!(form.cores || []).length) {
+    $("add-note").textContent = "No staged model backend in this output folder.";
+    $("model-add-panel").hidden = false;
+    return;
+  }
+  $("add-core").innerHTML = form.cores
+    .map((item) => `<option value="${escapeText(item.core)}">${escapeText(item.title || item.core)}</option>`)
+    .join("");
+  $("add-model").value = "";
+  $("add-label").value = "";
+  $("add-mmproj").value = "";
+  $("add-template").value = "";
+  $("add-context").value = "";
+  $("add-note").textContent = form.note || "";
+  $("add-core-note").textContent = "";
+  applyAddCore(form.core || form.cores[0].core);
+  $("model-add-panel").hidden = false;
+}
+
+async function detectAddModel() {
+  const model = ($("add-model").value || "").trim();
+  if (!model) return;
+  const form = await api("/api/model-form?model=" + encodeURIComponent(model) + "&core=" + encodeURIComponent($("add-core").value || ""));
+  state.addForm = form;
+  if (form.core) applyAddCore(form.core);
+  $("add-core-note").textContent = (form.detected && form.detected.note) || form.note || "";
+  if (form.cuda_arch) $("add-arch").value = form.cuda_arch;
+}
+
+async function submitAddModel() {
+  $("add-note").textContent = "Adding…";
+  $("add-submit").disabled = true;
+  try {
+    await api("/api/models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        core: $("add-core").value,
+        model: $("add-model").value,
+        label: $("add-label").value,
+        context: $("add-context").value,
+        kv: $("add-kv").value,
+        effort: $("add-effort").value,
+        mmproj: $("add-mmproj").value,
+        chat_template: $("add-template").value,
+        vision: $("add-vision").value,
+        mtp: $("add-mtp").value,
+        cuda_arch: $("add-arch").value,
+      }),
+    });
+    for (let i = 0; i < 600; i += 1) {
+      await refresh();
+      if (!state.adding) break;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    if (state.addError) {
+      $("add-note").textContent = state.addError;
+      return;
+    }
+    $("model-add-panel").hidden = true;
+    $("add-note").textContent = "";
+  } catch (err) {
+    $("add-note").textContent = err.message;
+  } finally {
+    $("add-submit").disabled = false;
+  }
 }
 
 function filterSection(navId, pageId, emptyId, section, query) {
@@ -1499,10 +1637,40 @@ async function boot() {
     const load = event.target.closest("[data-load]");
     const stop = event.target.closest("[data-stop]");
     const settings = event.target.closest("[data-model-settings]");
+    const del = event.target.closest("[data-model-del]");
     if (load) await loadModel(load.dataset.load);
     if (stop) await stopModel();
     if (settings) await openModelSettings(settings.dataset.modelSettings);
+    if (del) {
+      if (!armConfirmDelete(del, "model:" + del.dataset.modelDel)) return;
+      await api("/api/models/" + encodeURIComponent(del.dataset.modelDel), { method: "DELETE" });
+      state.modelsKey = "";
+      await refresh();
+    }
   };
+  $("model-add").onclick = () => openAddModel().catch((err) => {
+    $("add-note").textContent = err.message;
+    $("model-add-panel").hidden = false;
+  });
+  $("add-cancel").onclick = () => {
+    $("model-add-panel").hidden = true;
+  };
+  $("add-core").onchange = () => applyAddCore($("add-core").value);
+  $("add-model").onchange = () => detectAddModel().catch((err) => {
+    $("add-core-note").textContent = err.message;
+  });
+  $("add-model-browse").onclick = async () => {
+    const data = await api("/api/pick-model", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    if (data.path) {
+      $("add-model").value = data.path;
+      await detectAddModel();
+    }
+  };
+  $("add-mmproj-browse").onclick = async () => {
+    const data = await api("/api/pick-mmproj", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    if (data.path) $("add-mmproj").value = data.path;
+  };
+  $("add-submit").onclick = () => submitAddModel();
   $("composer").onkeydown = (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
@@ -1840,7 +2008,7 @@ async function boot() {
       $("attach-history").hidden = true;
       $("attach-history-btn").setAttribute("aria-expanded", "false");
     }
-    if (state.confirmDelete && event.target.closest("[data-del], [data-att-remove], [data-mcp-del], [data-skill-del]") !== state.confirmDelete.button) {
+    if (state.confirmDelete && event.target.closest("[data-del], [data-att-remove], [data-mcp-del], [data-skill-del], [data-model-del]") !== state.confirmDelete.button) {
       clearConfirmDelete();
     }
     if (!$("chat-params").hidden && !event.target.closest(".model-chip-wrap") && event.target !== $("model-status") && !event.target.closest("#chat-params")) {

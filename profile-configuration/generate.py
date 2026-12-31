@@ -30,10 +30,41 @@ def checkout_root() -> Path:
     return HERE.parent
 
 
+def tools_dir() -> Path:
+    """Tokenizer and GGUF helpers: the copied output tree first, else the source checkout."""
+    if HERE.name == "portable":
+        copied = HERE.parent / "tools"
+        if copied.is_dir():
+            return copied
+    return checkout_root() / "terminal" / "tools"
+
+
+def terminal_tree(dist: Path | None = None) -> Path:
+    """Folder that holds tools/ and strata_control/: the output copy first, else the source tree."""
+    if dist is not None:
+        root = Path(dist)
+        if (root / "tools").is_dir() and (root / "strata_control").is_dir():
+            return root
+    if HERE.name == "portable":
+        copied = HERE.parent
+        if (copied / "tools").is_dir() and (copied / "strata_control").is_dir():
+            return copied
+    return checkout_root() / "terminal"
+
+
+def _add_runtime_path(tree: Path) -> None:
+    for path in (tree, tree / "tools", tree / "strata_control"):
+        text = str(path)
+        if path.is_dir() and text not in sys.path:
+            sys.path.insert(0, text)
+
+
 def default_dist() -> Path:
-    override = (os.environ.get("STRATA_PORTABLE_DIST") or "").strip()
+    override = (os.environ.get("STRATA_PORTABLE_DIST") or os.environ.get("STRATA_PORTABLE_ROOT") or "").strip()
     if override:
         return validate_output_dir(override)
+    if HERE.name == "portable":
+        return HERE.parent
     saved = output_dir()
     if saved is None:
         raise RuntimeError("Set the output directory on the Start page. It must be outside the repo.")
@@ -292,13 +323,21 @@ def drop_copied_web(dist: Path) -> None:
 
 
 def ensure_runtime(dist: Path) -> None:
-    terminal = checkout_root() / "terminal"
+    dist = Path(dist)
     dist.mkdir(parents=True, exist_ok=True)
-    for name in ("serve", "strata_control", "tools", "data"):
-        copy_runtime_tree(terminal / name, dist / name)
-    drop_copied_web(dist)
+    terminal = checkout_root() / "terminal"
     req = dist / "requirements.txt"
-    shutil.copy2(terminal / "requirements.txt", req)
+    if terminal.is_dir():
+        for name in ("serve", "strata_control", "tools", "data"):
+            copy_runtime_tree(terminal / name, dist / name)
+        drop_copied_web(dist)
+        shutil.copy2(terminal / "requirements.txt", req)
+    elif not ((dist / "tools").is_dir() and (dist / "serve").is_dir() and (dist / "strata_control").is_dir()):
+        raise FileNotFoundError("the output runtime is missing. Generate the start files from the source checkout first.")
+    else:
+        drop_copied_web(dist)
+        if not req.is_file():
+            raise FileNotFoundError(f"requirements.txt is missing from {dist}")
     for folder in ("config", "release", "models", "state", "cache/pip", "cache/uv", "tmp"):
         (dist / folder).mkdir(parents=True, exist_ok=True)
     ensure_uv_venv(dist, req)
@@ -416,7 +455,7 @@ def gguf_shards(model: Path) -> list[Path]:
 
 
 def gguf_file(path: Path):
-    tools = checkout_root() / "terminal" / "tools"
+    tools = tools_dir()
     if str(tools) not in sys.path:
         sys.path.insert(0, str(tools))
     from gguf_reader import GGUFFile  # noqa: WPS433
@@ -515,7 +554,7 @@ def extract_tokenizer(model: Path, dest: Path) -> Path:
         if (tok / "vocab.json").is_file():
             return tok
         raise FileNotFoundError(f"Start needs tokenizer\\vocab.json for {model.name}")
-    tools = checkout_root() / "terminal" / "tools"
+    tools = tools_dir()
     if str(tools) not in sys.path:
         sys.path.insert(0, str(tools))
     import strata_tokenizer  # noqa: WPS433
@@ -557,10 +596,8 @@ def adopt_legacy_model_files(dist: Path, label: str) -> Path:
 
 
 def prepare_qwen4(model: Path, dist: Path, label: str, mtp: str, ple: Path | None = None) -> dict:
-    terminal = checkout_root() / "terminal"
-    for path in (terminal, terminal / "tools", terminal / "strata_control"):
-        if str(path) not in sys.path:
-            sys.path.insert(0, str(path))
+    terminal = terminal_tree(dist)
+    _add_runtime_path(terminal)
     from strata_control import qwen4_family
 
     prep = model_home(dist, label) / "prepare"
@@ -861,9 +898,7 @@ def build_start_config(
     tok_rel = f"models/{label}/tokenizer"
     log_name = "state-text.log" if vision == "off" or mmproj is None else "state.log"
     if spec["qwen4"] and model.suffix.lower() == ".gguf":
-        terminal = checkout_root() / "terminal"
-        if str(terminal) not in sys.path:
-            sys.path.insert(0, str(terminal))
+        _add_runtime_path(terminal_tree(dist))
         from strata_control import qwen4_family
 
         def qwen4_args(mtp_rt):
@@ -968,14 +1003,30 @@ def copy_portable_chat(dist: Path) -> None:
     """Copy the portable Chat host and page into the output folder."""
     dist = Path(dist)
     web_src = HERE / "web"
+    if not web_src.is_dir():
+        web_src = HERE.parent / "web"
     web_dst = dist / "web"
-    if web_dst.exists():
-        shutil.rmtree(web_dst)
-    shutil.copytree(web_src, web_dst)
+    if not web_src.is_dir():
+        raise FileNotFoundError(f"portable page files are missing: {web_src}")
+    if web_src.resolve() != web_dst.resolve():
+        if web_dst.exists():
+            shutil.rmtree(web_dst)
+        shutil.copytree(web_src, web_dst)
     portable = dist / "portable"
     portable.mkdir(parents=True, exist_ok=True)
-    for name in ("portable_host.py", "portable_store.py", "portable_tools.py"):
-        shutil.copy2(HERE / name, portable / name)
+    for name in (
+        "portable_host.py",
+        "portable_store.py",
+        "portable_tools.py",
+        "generate.py",
+        "catalog.py",
+        "check.py",
+        "settings.py",
+    ):
+        src = HERE / name
+        dst = portable / name
+        if src.resolve() != dst.resolve():
+            shutil.copy2(src, dst)
     (dist / "chats").mkdir(parents=True, exist_ok=True)
     (dist / "chats" / "attachments").mkdir(parents=True, exist_ok=True)
     (dist / "tool-out").mkdir(parents=True, exist_ok=True)
