@@ -161,9 +161,9 @@ code, .mono { font-family: var(--font-mono); }
 .reason-menu { width: 200px; display: grid; gap: 2px; }
 .attach-wrap { position: relative; }
 .attach-menu { position: absolute; left: 0; bottom: 40px; width: 180px; display: grid; gap: 2px; background: var(--surface-raised); border: 1px solid var(--line); border-radius: 12px; padding: 8px; box-shadow: var(--shadow-soft); z-index: 7; overflow: visible; }
-.attach-menu > button, .attach-history-wrap > button { display: flex; align-items: center; justify-content: space-between; width: 100%; border: 0; background: transparent; text-align: left; padding: 8px; border-radius: 8px; }
-.attach-menu > button:hover, .attach-history-wrap > button:hover, .attach-history-wrap > button[aria-expanded="true"] { background: var(--surface-muted); }
-.attach-history-wrap { position: relative; }
+.attach-menu > button, .attach-history-wrap > button, .attach-skill-wrap > button { display: flex; align-items: center; justify-content: space-between; width: 100%; border: 0; background: transparent; text-align: left; padding: 8px; border-radius: 8px; }
+.attach-menu > button:hover, .attach-history-wrap > button:hover, .attach-history-wrap > button[aria-expanded="true"], .attach-skill-wrap > button:hover, .attach-skill-wrap > button[aria-expanded="true"] { background: var(--surface-muted); }
+.attach-history-wrap, .attach-skill-wrap { position: relative; }
 .attach-caret { color: var(--fg-muted); font-size: 16px; line-height: 1; }
 .attach-history { position: absolute; left: calc(100% + 6px); bottom: 0; width: 260px; display: grid; gap: 2px; max-height: 240px; overflow: auto; background: var(--surface-raised); border: 1px solid var(--line); border-radius: 12px; padding: 8px; box-shadow: var(--shadow-soft); z-index: 8; }
 .attach-history button { display: block; width: 100%; border: 0; background: transparent; text-align: left; padding: 8px; border-radius: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
@@ -206,6 +206,8 @@ code, .mono { font-family: var(--font-mono); }
 .attach-row, .msg-atts { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 8px 6px; }
 .msg-atts { margin: 0 0 8px; }
 .chip { border: 1px solid var(--line); background: var(--surface-muted); border-radius: 999px; padding: 2px 8px; font-size: 12px; }
+.pending-skill { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); background: var(--surface-raised); border-radius: 999px; padding: 2px 4px 2px 8px; font-size: 12px; max-width: 14rem; }
+.pending-skill .att-remove { position: static; }
 .att-card { position: relative; border: 1px solid var(--line); background: var(--surface-muted); border-radius: 12px; overflow: hidden; max-width: 280px; cursor: pointer; }
 .att-card img { display: block; max-width: 280px; max-height: 220px; object-fit: contain; background: #000; }
 .att-card .att-name { padding: 6px 8px; font-size: 12px; color: var(--fg-muted); }

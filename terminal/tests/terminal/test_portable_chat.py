@@ -112,10 +112,15 @@ class PortableChatStore(unittest.TestCase):
         self.assertIn('data-page="models"', page)
         self.assertIn('data-page="api"', page)
         self.assertIn('data-page="skills"', page)
+        self.assertLess(page.find('data-page="skills"'), page.find('data-page="chat"'))
         self.assertIn("page-skills", page)
         self.assertIn("chat-skills", page)
         self.assertIn("skill-import", page)
         self.assertIn("Add from folder", page)
+        self.assertIn("attach-skill-btn", page)
+        self.assertIn("Choose skill", page)
+        self.assertIn("pendingSkills", script)
+        self.assertIn("data-pick-skill", script)
         self.assertIn("write-root-add", page)
         self.assertIn("Add folder", page)
         self.assertIn("Write folders", page)
@@ -375,6 +380,50 @@ class PortableChatStore(unittest.TestCase):
             self.assertEqual(skills["skills"][0]["name"], "Brief")
             self.assertTrue((root / "skills" / "brief" / "SKILL.md").is_file())
             self.assertIn("Keep answers short.", runtime.store.skills_prompt())
+
+    def test_chat_skills_stay_with_the_conversation(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / "models" / "alpha").mkdir(parents=True)
+            (root / "models" / "alpha" / "config.json").write_text("{}", encoding="utf-8")
+            runtime = portable_host.Runtime(root)
+            runtime.store.save_defaults("alpha", {"system_prompt": "rules first"})
+            saved = runtime.store.save_skills(
+                {
+                    "skills": [
+                        {"name": "Brief", "instructions": "Keep answers short.", "enabled": False},
+                        {"name": "Notes", "instructions": "Write short notes.", "enabled": False},
+                    ]
+                }
+            )
+            by_name = {item["name"]: item["id"] for item in saved["skills"]}
+            self.assertNotIn("Keep answers short.", runtime.store.skills_prompt())
+            self.assertIn("Keep answers short.", runtime.store.skills_prompt([by_name["Brief"]]))
+            self.assertNotIn("missing-skill", runtime.store.skills_prompt(["missing-skill"]))
+            chat = runtime.store.new_chat("alpha")
+            self.assertEqual(chat.get("skills"), [])
+            runtime.store.merge_chat_skills(chat, [by_name["Brief"], "missing-skill"])
+            runtime.store.save_chat(chat)
+            loaded = runtime.store.load_chat(chat["id"])
+            self.assertEqual(loaded["skills"], [by_name["Brief"]])
+            self.assertEqual(runtime.store.public_chat(loaded)["skills"], [by_name["Brief"]])
+            body = runtime.apply_defaults(
+                {"messages": [{"role": "user", "content": "hi"}]},
+                "alpha",
+                chat_skills=loaded["skills"],
+            )
+            self.assertIn("Keep answers short.", body["messages"][0]["content"])
+            self.assertNotIn("Write short notes.", body["messages"][0]["content"])
+            runtime.store.merge_chat_skills(loaded, [by_name["Notes"]])
+            later = runtime.apply_defaults(
+                {"messages": [{"role": "user", "content": "again"}]},
+                "alpha",
+                chat_skills=loaded["skills"],
+            )
+            self.assertIn("Keep answers short.", later["messages"][0]["content"])
+            self.assertIn("Write short notes.", later["messages"][0]["content"])
+            api_body = runtime.apply_defaults({"messages": [{"role": "user", "content": "hi"}]}, "alpha", chat=False)
+            self.assertNotIn("Keep answers short.", json.dumps(api_body))
 
     def test_skill_folders_and_skill_md_import(self):
         with tempfile.TemporaryDirectory() as raw:

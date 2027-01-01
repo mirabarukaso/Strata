@@ -9,6 +9,7 @@ const state = {
   chat: null,
   ui: {},
   attachments: [],
+  pendingSkills: [],
   sending: false,
   settingsModel: "",
   modelsKey: "",
@@ -245,7 +246,7 @@ function liveStatsText() {
 }
 
 function canSend() {
-  return Boolean(($("composer").value || "").trim() || state.attachments.length) && !state.sending && Boolean(state.loaded);
+  return Boolean(($("composer").value || "").trim() || state.attachments.length || state.pendingSkills.length) && !state.sending && Boolean(state.loaded);
 }
 
 function syncSend() {
@@ -325,14 +326,38 @@ function renderLoadedModel() {
   renderChatSkills();
 }
 
+function chatSkillIds() {
+  return new Set(((state.chat && state.chat.skills) || []).map(String));
+}
+
+function activeChatSkills() {
+  const extra = chatSkillIds();
+  return (state.skills || []).filter((item) => item.enabled || extra.has(item.id));
+}
+
+function skillIsActive(skillId) {
+  const item = (state.skills || []).find((row) => row.id === skillId);
+  if (item && item.enabled) return true;
+  return chatSkillIds().has(skillId) || state.pendingSkills.some((row) => row.id === skillId);
+}
+
 function renderChatSkills() {
   const box = $("chat-skills");
   if (!box) return;
-  const on = (state.skills || []).filter((item) => item.enabled);
+  const on = activeChatSkills();
   box.hidden = !on.length;
   box.innerHTML = on
     .map((item) => `<button type="button" class="chat-skill" data-open-skills title="${escapeText(item.description || item.name)}">${escapeText(item.name)}</button>`)
     .join("");
+}
+
+function pendingSkillHtml(item) {
+  const name = escapeText(item.name || item.id || "Skill");
+  return `<span class="pending-skill">${name}<button type="button" class="att-remove" data-skill-pending-remove="${escapeText(item.id)}" title="Remove" aria-label="Remove">×</button></span>`;
+}
+
+function availableChatSkills() {
+  return (state.skills || []).filter((item) => !skillIsActive(item.id));
 }
 
 function renderChats() {
@@ -536,11 +561,13 @@ function renderChat(forceBottom) {
       area.setSelectionRange(area.value.length, area.value.length);
     }
   }
+  renderChatSkills();
   syncSend();
 }
 
 function renderAttach() {
-  $("attach-row").innerHTML = state.attachments.map((item) => attachmentHtml(item, true)).join("");
+  $("attach-row").innerHTML = state.attachments.map((item) => attachmentHtml(item, true)).join("")
+    + state.pendingSkills.map((item) => pendingSkillHtml(item)).join("");
   fillTextAttachments($("attach-row"));
   syncSend();
 }
@@ -753,6 +780,11 @@ async function refresh() {
 }
 
 async function openChat(id) {
+  const previous = state.chat && state.chat.id;
+  if (previous && previous !== id) {
+    state.pendingSkills = [];
+    renderAttach();
+  }
   state.chat = await api("/api/chats/" + id);
   await api("/api/ui", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ last_chat: id }) });
   showPage("chat");
@@ -850,12 +882,16 @@ async function streamChat(path, body) {
 }
 
 async function send() {
-  const text = $("composer").value;
-  if (!text.trim() && !state.attachments.length) return;
+  let text = $("composer").value;
+  if (!text.trim() && !state.attachments.length && !state.pendingSkills.length) return;
   if (!state.loaded) {
     alert("Load a model first.");
     showPage("models");
     return;
+  }
+  const pendingSkills = state.pendingSkills.slice();
+  if (!text.trim() && !state.attachments.length && pendingSkills.length) {
+    text = pendingSkills.map((item) => item.name || item.id).join(", ");
   }
   if (!state.chat) await newChat();
   state.sending = true;
@@ -864,13 +900,16 @@ async function send() {
     $("composer").value = "";
     const pending = state.attachments;
     state.attachments = [];
+    state.pendingSkills = [];
     renderAttach();
     await streamChat("/api/chats/" + state.chat.id + "/send", {
       text,
       attachments: pending,
+      skills: pendingSkills.map((item) => item.id),
       model: chatModel(),
     });
     await refresh();
+    renderChatSkills();
   } catch (err) {
     alert(err.message);
   } finally {
@@ -1453,6 +1492,7 @@ async function saveSkills() {
   state.skills = data.skills || [];
   if (state.skillOpen && !(state.skills || []).some((item) => item.id === state.skillOpen)) state.skillOpen = "";
   renderSkills();
+  renderChatSkills();
 }
 
 function messageById(id) {
@@ -1681,15 +1721,23 @@ async function boot() {
     $("attach-history").hidden = true;
     $("attach-history-btn").setAttribute("aria-expanded", "false");
   };
+  const hideAttachSkills = () => {
+    $("attach-skill").hidden = true;
+    $("attach-skill-btn").setAttribute("aria-expanded", "false");
+  };
+  const hideAttachLists = () => {
+    hideAttachHistory();
+    hideAttachSkills();
+  };
   $("attach-btn").onclick = (event) => {
     event.stopPropagation();
     $("attach-menu").hidden = !$("attach-menu").hidden;
-    hideAttachHistory();
+    hideAttachLists();
   };
   $("attach-pick").onclick = async (event) => {
     event.stopPropagation();
     $("attach-menu").hidden = true;
-    hideAttachHistory();
+    hideAttachLists();
     try {
       const data = await api("/api/pick-attachments", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
       (data.files || []).forEach((item) => state.attachments.push(item));
@@ -1700,6 +1748,7 @@ async function boot() {
   };
   $("attach-history-btn").onclick = async (event) => {
     event.stopPropagation();
+    hideAttachSkills();
     if (!$("attach-history").hidden) {
       hideAttachHistory();
       return;
@@ -1729,10 +1778,35 @@ async function boot() {
       state.attachments.push(saved);
       renderAttach();
       $("attach-menu").hidden = true;
-      hideAttachHistory();
+      hideAttachLists();
     } catch (err) {
       alert(err.message === "file is no longer available" ? "That file is no longer available." : err.message);
     }
+  };
+  $("attach-skill-btn").onclick = async (event) => {
+    event.stopPropagation();
+    hideAttachHistory();
+    if (!$("attach-skill").hidden) {
+      hideAttachSkills();
+      return;
+    }
+    const rows = availableChatSkills();
+    $("attach-skill").hidden = false;
+    $("attach-skill-btn").setAttribute("aria-expanded", "true");
+    $("attach-skill").innerHTML = rows.length
+      ? rows.map((item) => `<button type="button" data-pick-skill="${escapeText(item.id)}" title="${escapeText(item.description || item.name)}">${escapeText(item.name)}</button>`).join("")
+      : '<p class="quiet">No skills to add.</p>';
+  };
+  $("attach-skill").onclick = (event) => {
+    const btn = event.target.closest("[data-pick-skill]");
+    if (!btn) return;
+    event.stopPropagation();
+    const item = (state.skills || []).find((row) => row.id === btn.dataset.pickSkill);
+    if (!item || skillIsActive(item.id)) return;
+    state.pendingSkills.push({ id: item.id, name: item.name, description: item.description || "" });
+    renderAttach();
+    $("attach-menu").hidden = true;
+    hideAttachLists();
   };
   $("file-input").onchange = async (event) => {
     try {
@@ -1743,6 +1817,14 @@ async function boot() {
     event.target.value = "";
   };
   $("attach-row").onclick = async (event) => {
+    const skillRemove = event.target.closest("[data-skill-pending-remove]");
+    if (skillRemove) {
+      event.preventDefault();
+      event.stopPropagation();
+      state.pendingSkills = state.pendingSkills.filter((item) => item.id !== skillRemove.dataset.skillPendingRemove);
+      renderAttach();
+      return;
+    }
     const remove = event.target.closest("[data-att-remove]");
     if (remove) {
       event.preventDefault();
@@ -2007,6 +2089,8 @@ async function boot() {
       $("attach-menu").hidden = true;
       $("attach-history").hidden = true;
       $("attach-history-btn").setAttribute("aria-expanded", "false");
+      $("attach-skill").hidden = true;
+      $("attach-skill-btn").setAttribute("aria-expanded", "false");
     }
     if (state.confirmDelete && event.target.closest("[data-del], [data-att-remove], [data-mcp-del], [data-skill-del], [data-model-del]") !== state.confirmDelete.button) {
       clearConfirmDelete();

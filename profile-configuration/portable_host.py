@@ -897,13 +897,13 @@ class Runtime:
             )
         return found
 
-    def apply_defaults(self, body: dict, label: str, stream: bool | None = True, chat: bool = True) -> dict:
+    def apply_defaults(self, body: dict, label: str, stream: bool | None = True, chat: bool = True, chat_skills=None) -> dict:
         defaults = self.store.load_defaults(label)
         out = dict(body)
         if chat:
             messages = list(out.get("messages") or [])
             prompt = str(defaults.get("system_prompt") or "")
-            skills = self.store.skills_prompt()
+            skills = self.store.skills_prompt(chat_skills)
             writes = write_prompt(self.root, self.store.tools())
             extra = "\n\n".join(part for part in (skills, writes) if part)
             if extra:
@@ -984,13 +984,19 @@ class Runtime:
                 messages.append({"role": node.get("role") or "user", "content": content})
         return messages
 
-    def generate(self, chat_id: str, user_text: str, attachments: list, model: str, on_event=None) -> dict:
+    def generate(self, chat_id: str, user_text: str, attachments: list, model: str, on_event=None, skills=None) -> dict:
         if not self.generation_lock.acquire(blocking=False):
             raise RuntimeError("a reply is already running")
         self.cancel.clear()
         chat = self.store.load_chat(chat_id)
         try:
             model = self.require_loaded(model)
+            submitted = [str(item).strip() for item in (skills or []) if str(item).strip()]
+            self.store.merge_chat_skills(chat, submitted)
+            if not str(user_text or "").strip() and not attachments and submitted:
+                names = self.store.skill_names(submitted)
+                if names:
+                    user_text = ", ".join(names)
             parent = chat.get("current")
             user = self.store.add_node(
                 chat,
@@ -1012,7 +1018,11 @@ class Runtime:
             self.store.save_chat(chat)
             if on_event:
                 on_event("snapshot", self.store.public_chat(chat))
-            body = self.apply_defaults({"messages": self.messages_for(chat)[:-1]}, model)
+            body = self.apply_defaults(
+                {"messages": self.messages_for(chat)[:-1]},
+                model,
+                chat_skills=chat.get("skills") or [],
+            )
             text, thinking, timings = self._chat_reply_body(body, assistant, chat, on_event)
             assistant["content"] = text
             assistant["thinking"] = thinking
@@ -1074,7 +1084,11 @@ class Runtime:
             self.active_chat = chat_id
             if on_event:
                 on_event("snapshot", self.store.public_chat(chat))
-            body = self.apply_defaults({"messages": self.messages_for(chat)[:-1]}, model)
+            body = self.apply_defaults(
+                {"messages": self.messages_for(chat)[:-1]},
+                model,
+                chat_skills=chat.get("skills") or [],
+            )
             reply, thinking, timings = self._chat_reply_body(body, assistant, chat, on_event)
             assistant["content"] = reply
             assistant["thinking"] = thinking
@@ -1676,6 +1690,7 @@ class Handler(BaseHTTPRequestHandler):
                         list(body.get("attachments") or []),
                         str(body.get("model") or host.loaded),
                         on_event,
+                        list(body.get("skills") or []),
                     ),
                 )
             if action == "stop":

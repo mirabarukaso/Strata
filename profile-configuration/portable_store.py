@@ -991,10 +991,11 @@ class Store:
             write_json(self.skills_path(), {"skills": index})
         return self.skills()
 
-    def skills_prompt(self) -> str:
+    def skills_prompt(self, extra_ids=None) -> str:
+        extra = {str(item).strip() for item in (extra_ids or []) if str(item).strip()}
         parts = []
         for item in self.skills()["skills"]:
-            if not item.get("enabled"):
+            if not item.get("enabled") and item.get("id") not in extra:
                 continue
             text = str(item.get("instructions") or "").strip()
             if not text:
@@ -1104,6 +1105,7 @@ class Store:
             "nodes": {},
             "current": None,
             "running": False,
+            "skills": [],
         }
         return self.save_chat(chat)
 
@@ -1122,6 +1124,28 @@ class Store:
             path.unlink()
         for leftover in self.chats_dir.glob(f"{chat_id}.json*.tmp"):
             leftover.unlink(missing_ok=True)
+
+    def merge_chat_skills(self, chat: dict, skill_ids=None) -> list[str]:
+        known = {item["id"]: item for item in self.skills()["skills"]}
+        kept = []
+        seen = set()
+        for item in list(chat.get("skills") or []) + list(skill_ids or []):
+            skill_id = str(item).strip()
+            if skill_id not in known or skill_id in seen:
+                continue
+            seen.add(skill_id)
+            kept.append(skill_id)
+        chat["skills"] = kept
+        return kept
+
+    def skill_names(self, skill_ids=None) -> list[str]:
+        known = {item["id"]: item.get("name") or item["id"] for item in self.skills()["skills"]}
+        names = []
+        for item in skill_ids or []:
+            skill_id = str(item).strip()
+            if skill_id in known:
+                names.append(str(known[skill_id]))
+        return names
 
     def add_node(self, chat: dict, *, role: str, content, parent: str | None, model: str = "", extra: dict | None = None) -> dict:
         node_id = uuid.uuid4().hex
@@ -1186,6 +1210,7 @@ class Store:
             "model": chat.get("model") or "",
             "running": bool(chat.get("running")),
             "messages": messages,
+            "skills": [str(item) for item in (chat.get("skills") or []) if str(item).strip()],
         }
 
     def save_attachment(self, name: str, data: bytes) -> dict:

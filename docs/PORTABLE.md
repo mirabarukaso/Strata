@@ -31,9 +31,9 @@ outside the repo.
 <output>/
   ENV.bat                            shared environment for every start bat
   START.bat                          portable page
-  web/                               Models, Chat, Skills, API, Settings; copied from profile-configuration/web
+  web/                               Models, API, Skills, Chat, Settings; copied from profile-configuration/web
   portable/                          page host and the generator copies used by Models Add
-  chats/                             shared chat history
+  chats/                             shared chat history, including skills added for that conversation
   ui.json                            Chat font size, width, last model, port, access
   tools.json                         tool calling, MCP servers, workspace, write folders
   tool-out/                          default Chat write folder when Tool workspace is the output folder
@@ -153,7 +153,9 @@ The CMake flags for the chosen core are added by the generator. You do not type 
    leaves the model default, or pick a level from the current chat template. A template that
    names token lengths shows those lengths; otherwise the menu shows the level names only.
    The attach button can choose files on this PC. History opens a second list beside that
-   menu with the last 10 chosen paths. A missing file is reported as no longer available.
+   menu with the last 10 chosen paths. Choose skill opens a list of existing skills for this
+   conversation. A picked skill stays at the top of the Chat bar like a pending file and can
+   be removed before send. A missing file is reported as no longer available.
    Deleting a chat, a pending attachment, an MCP server, a skill, or a generated model shows a red confirm
    icon, then deletes on the second click. Chat history stays in `<output>\chats`
    and is shared across models. While a reply streams, the live chat stays in memory and
@@ -161,13 +163,15 @@ The CMake flags for the chosen core are added by the generator. You do not type 
    stats shows its average tok/s left of Loading or Loaded. Each model's Setting page changes
    load options, mmproj, context, an optional chat template path, Chat, and Sampling. An empty
    chat template path restores the default template. The Load page shows that path only when
-   the launcher reads a chat template. Skills is its own page. The list is shared by every
+   the launcher reads a chat template. Skills is its own page, listed before Chat. The list is shared by every
    model. Each skill lives in `<output>\skills\<name>\SKILL.md`. `skills.json` only stores
-   whether that skill is on. An enabled skill is added to the Chat system prompt. Each row can
+   whether that skill is on. An enabled skill is added to every Chat system prompt. Each row can
    turn that skill on or off, and opening the row edits the name, description, and instructions.
    Add skill writes a new folder. Add from folder copies a folder that contains `SKILL.md`,
    including extra files beside it. A parent folder of several skill folders imports each one.
-   Chat shows the names of the skills that are on. Clicking those names opens the Skills page. Settings uses
+   A skill chosen in Chat is saved on that conversation and stays on for later turns in that
+   conversation, even when the Skills page has it off. Later turns can add more skills.
+   Chat shows the names of the skills that are on for this conversation. Clicking those names opens the Skills page. Settings uses
    Environment, Display, Tools, and About. About shows page version 1.1.0, the backends
    confirmed at start, and links to the GitHub
    repo and the portable docs. Environment can change the default port and LAN access; those take
@@ -182,7 +186,8 @@ The CMake flags for the chosen core are added by the generator. You do not type 
    turn on an API key; the host then generates a random key, and New key replaces it. Compatible
    API calls need `Authorization: Bearer` or `x-api-key` while the key is on. The Chat page does
    not use the key. `GET /health` stays open. Chat uses that model's Setting, including the
-   system prompt, sampling, and reasoning values, then adds the enabled Skills. When
+   system prompt, sampling, and reasoning values, then adds the enabled Skills and any
+   skills saved on that conversation. When
    `write_file` or `edit_file` is allowed to run, Chat also appends the tool workspace
    and the write folders to that system prompt. A custom system prompt keeps its text,
    and those folders are added at the end. External API calls use only the
