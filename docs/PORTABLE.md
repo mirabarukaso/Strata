@@ -40,6 +40,7 @@ outside the repo.
   skills.json                        on/off flags for the skills in skills/
   skills/<name>/SKILL.md             one folder per skill, plus any extra files
   build-<core>/                      compile objects
+  .rebuild/<job>/                    build scripts, logs, deployment journal and rollback files
   engines/<core>/                    staged exe, CUDA DLLs, BUILD.json
   serve/, tools/, strata_control/, data/
   .venv/                             uv virtual environment for tokenizer extract and Qwen4 prepare
@@ -284,15 +285,37 @@ stamp are missing, return to CONFIG on the build PC.
 
 ## Upgrade an existing output
 
-1. Stop the WebUI and model processes. Back up the output, including chats, skills and model
-   settings. Updating git alone leaves your existing runtime and engines untouched.
-2. Open `CONFIG.bat` in the updated checkout. Choose the same external output folder.
-   Generate and run the BUILD bats for the cores you use, including `vision` if needed.
-3. On Start, check the model, template, mmproj and context for each label and regenerate its
-   start files. This refreshes the shared Python service, portable host, WebUI and `ENV.bat`.
-   It does not download the original models.
-4. Run `<output>\START.bat`. Check the actual engine versions in About before loading a
-   model. If you moved a model or mmproj, regenerate the label with its new absolute path.
+Updating git does not change a built output. Use CONFIG for a first build, a new core,
+a different GPU architecture or a moved model. To update programs in an existing output:
+
+1. Close Chat, the server and the engines. Keep your own backup of personal data.
+2. In the updated checkout run `REBUILD.bat --plan`. This only reads the saved output.
+   Add `--output "D:\My Strata"` to any command to select another folder for one run.
+3. Double-click `REBUILD.bat`, check the folder, cores and Python action, and answer `y`
+   once. If no folder was saved, pick one. `REBUILD.bat --yes` skips the question.
+4. When the checks pass, run `<output>\START.bat`. No model starts during the upgrade.
+
+REBUILD reads `engines/<core>/BUILD.json`, not old scripts or last-known versions.
+It checks model references, rebuilds each installed core once (including `vision`),
+and reuses compatible Release/Ninja caches. A mismatched cache moves into the job folder.
+If a stamp is missing or inconsistent, fix that core with CONFIG before retrying.
+Do not start another build or open Chat during the update.
+
+All candidates must pass `--version`, Python service and local WebUI checks before
+switching. Matching Python pins reuse the environment; an old `ok` marker is upgraded
+after checking local package versions. A dependency change uses a separate uv environment,
+first offline, then PyPI if needed. No model or engine is downloaded.
+
+Only program files change: the engines, shared Python files, shipped data, portable WebUI,
+shared launchers, dependency files and `state/backends.json`. Settings, profiles, chats,
+skills, custom data, per-model bats, templates, tokenizers and prepared packs stay put.
+There is no user settings migration in this release.
+
+Logs and backups are in `<output>\.rebuild\<job>`. Keep this folder for recovery.
+Build failures leave the old programs active. A failed switch restores them in reverse
+order. After an interruption, run REBUILD again to finish recovery before retrying.
+To undo a completed update, close the programs and run `REBUILD.bat --rollback`.
+This restores program files only, not settings or chats created since the update.
 
 ## Core check
 
@@ -380,7 +403,7 @@ is the one you pass, and the Start page writes the copyable output folder. `setu
 
 ## Network
 
-Only explicit staging or CONFIG preparation may use PyPI. Models, projectors and page
+Only explicit staging, REBUILD or CONFIG preparation may use PyPI. Models, projectors and page
 assets are local. Normal starts and Add model do not install packages or check feeds.
 The host talks directly to `serve/server.py --offline` on `127.0.0.1`, bypassing system
 proxies and refusing redirects. Remote image fetches and MCP are disabled. Old MCP

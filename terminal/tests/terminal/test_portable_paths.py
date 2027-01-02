@@ -14,6 +14,7 @@ from strata_control import discovery, engine_component, paths, presets, profiles
 REPO = Path(__file__).resolve().parents[3]
 BATS = (
     "CONFIG.bat",
+    "REBUILD.bat",
     "CLEAN.bat",
 )
 FORBIDDEN = ("install.ps1", "winget install", "python.org/ftp")

@@ -1,6 +1,6 @@
 ---
 name: portable-build
-description: Maintain the portable Strata fork, sync upstream/main by merge or rebase, and verify CONFIG, CLEAN, profile-configuration, WebUI, runtime isolation and STRATA_PORTABLE_ROOT changes.
+description: Maintain the portable Strata fork, sync upstream/main by merge or rebase, rebuild existing outputs with REBUILD.bat, and verify CONFIG, CLEAN, profile-configuration, WebUI and runtime isolation.
 ---
 
 # Portable build and upstream sync
@@ -26,6 +26,22 @@ for behavior. Record the verified upstream version and commit **only** in the
   Keep local tools, user-clicked links and optional LAN; default to loopback.
 - For a local edit, change only the relevant module, update the spec and
   [patch inventory](../../../docs/PORTABLE_CHANGES.md) as needed, then run the affected checks below.
+
+## Rebuild an existing output (separate permission)
+
+1. A merge, rebase or push never implies deployment. Only update an existing output when
+   the user requests it. For a rebuild change, run the portable tests below in temporary
+   folders first. Never edit generated model profiles to make the tests pass.
+2. Run `REBUILD.bat --plan` from the checkout. Use `--output "PATH"` consistently if
+   overriding CONFIG. Check the actual path, cores, architecture, version and dependency
+   action. Stop on conflicting stamps, unexpected targets or busy processes. Never kill
+   a user's process or run old BUILD scripts to update a live workspace.
+3. With approval run `REBUILD.bat --yes`. Verify the logs, probes, isolated loopback
+   health and unchanged settings digests. Report the backup and Start paths. Do not
+   load a real model or claim inference parity from a version or health check.
+4. An interrupted deployment takes priority on the next run. Keep `.rebuild` intact.
+   For an explicitly requested undo use `REBUILD.bat --rollback` with the same output.
+   See [upgrade steps](../../../docs/PORTABLE.md#upgrade-an-existing-output).
 
 ## Before a sync
 
@@ -77,7 +93,7 @@ commit IDs for `START`, `BASE`, `TARGET`; these are placeholders, not branch nam
 From `terminal/`, run:
 
 ```sh
-python -m pytest tests/terminal/test_portable_paths.py tests/terminal/test_portable_make_run.py tests/terminal/test_portable_chat.py tests/terminal/test_state_paths.py
+python -m pytest tests/terminal/test_portable_paths.py tests/terminal/test_portable_make_run.py tests/terminal/test_portable_chat.py tests/terminal/test_state_paths.py tests/terminal/test_portable_rebuild.py
 python -m pytest tests/terminal/test_tui2_023_versions.py tests/terminal/test_install_scripts_env.py tests/terminal/test_net_install_sh.py tests/terminal/test_inkling_lineup.py tests/terminal/test_troubleshooting_page.py tests/terminal/test_packaging_pins.py tests/terminal/test_update_bat_stub.py tools/test_cyrillic_paths.py
 ```
 

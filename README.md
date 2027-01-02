@@ -19,8 +19,10 @@ uses the core `hy4-flash`. Start generation uses the official tokenizer rules. C
 Skills, API and Settings stay on the portable page. See [how to sync](docs/PORTABLE.md#sync-with-official-main).
 
 **Updating an existing output:** pulling this branch does not update running programs.
-Stop Chat and the engines, back up your output, then use `CONFIG.bat` to rebuild the
-cores you use and regenerate Start files. See [upgrade steps](docs/PORTABLE.md#upgrade-an-existing-output).
+Close Chat and the engines. Run `REBUILD.bat --plan` to check the saved output, then
+double-click `REBUILD.bat` and confirm once. It rebuilds the installed cores and updates
+the service and portable WebUI without regenerating model settings. Use `REBUILD.bat --rollback`
+to restore the previous programs. See [upgrade steps](docs/PORTABLE.md#upgrade-an-existing-output).
 
 The official cover of `main` is kept as [README.official.md](README.official.md). Translations of that
 cover stay in [docs/lang/](docs/lang/).
@@ -45,6 +47,7 @@ install Python for you, and it does not download a model.
 | File | What it does |
 | --- | --- |
 | `CONFIG.bat` | Opens the profile window. Compile and Start are two pages. Each run replaces `profile-configuration\config.log`. |
+| `REBUILD.bat` | Updates an existing output. Use `--output "D:\My Strata"` to override the saved folder for this run. |
 | `CLEAN.bat` | Deletes leftover repo `build-*` and `dist`, generated `BUILD-*.bat`, and `profile-configuration\out`. The saved output directory, git history, and model files stay. |
 | `BUILD-<core>.bat` | Generated compile script for one engine core. Compiles into the output directory, then stages `<output>\engines\<core>`. |
 

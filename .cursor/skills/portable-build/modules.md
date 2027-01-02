@@ -150,6 +150,22 @@ Must stay: models are not copied into the output folder. Start JSON `args` do no
 
 Sync check: all start bats call the shared `ENV.bat` to set `STRATA_PORTABLE_ROOT` and disable acquisition and updates. Models → Add uses the copied Python runtime, not CONFIG or uv. Per-model files stay under `models/<label>`. A model's `START.bat` does not call `serve/server.py`. Official `terminal/serve/web` is not edited.
 
+## Explicit workspace rebuild
+
+`REBUILD.bat` shares CONFIG's Python lookup. `profile-configuration/rebuild.py` reads
+the installed stamps and model references. Compare them with `catalog.py`, the actual
+CMake targets, `--version` output and `generate.py` when merging upstream changes.
+Keep compile-only scripts separate from single-core staging. Validate every candidate
+before publishing any of them. Never call `write_start_files()` on existing labels.
+
+Review the deployment allowlist alongside the shared runtime, dependency pins, page
+assets and launchers. Keep rollback limited to program files. Never replace all of
+`portable/`, `data/` or `state/`. A future settings migration must recognize the old
+schema, back it up, preserve unknown fields and be safe to repeat. Stop on unknown formats.
+
+Sync check: `test_portable_rebuild.py` in temporary outputs. A source sync never
+authorizes a live rebuild or rollback.
+
 ## Tests
 
 Official default: tests read `README.md` as the official cover and may require `START-HERE.bat` or `UPDATE.bat`.

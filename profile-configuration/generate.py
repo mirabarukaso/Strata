@@ -165,21 +165,17 @@ def cmake_defs(core: str, values: dict) -> list[str]:
     return defs
 
 
-def write_build_bat(core: str, values: dict | None = None) -> Path:
+def compile_lines(core: str, values: dict, dist: Path, *, checkout: str = "%~dp0") -> list[str]:
     spec = engine(core)
-    values = {**compile_defaults(core), **(values or {})}
-    root = checkout_root()
-    dist = default_dist()
-    build_dir = dist / f"build-{core}"
+    build_dir = str(dist / f"build-{core}").replace("%", "%%")
     source = spec["source"].replace("/", "\\")
     defs = " ".join(cmake_defs(core, values))
-    bat = root / f"BUILD-{core}.bat"
-    dist_text = str(dist)
-    lines = [
+    dist_text = str(dist).replace("%", "%%")
+    return [
         "@echo off",
-        f"rem Compile the {core} core and stage it into the output directory.",
-        "setlocal",
-        'cd /d "%~dp0"',
+        "setlocal DisableDelayedExpansion",
+        "chcp 65001 >nul",
+        f'cd /d "{checkout}" || exit /b 1',
         f'set "STRATA_PORTABLE_DIST={dist_text}"',
         'set "CUDA135=%ProgramFiles%\\NVIDIA GPU Computing Toolkit\\CUDA\\v13.5"',
         'if not exist "%CUDA135%\\bin\\nvcc.exe" (',
@@ -217,6 +213,13 @@ def write_build_bat(core: str, values: dict | None = None) -> Path:
         "if errorlevel 1 exit /b 1",
         f'cmake --build "{build_dir}" --target {spec["target"]}',
         "if errorlevel 1 exit /b 1",
+    ]
+
+
+def write_build_bat(core: str, values: dict | None = None) -> Path:
+    values = {**compile_defaults(core), **(values or {})}
+    bat = checkout_root() / f"BUILD-{core}.bat"
+    lines = compile_lines(core, values, default_dist()) + [
         f'"{sys.executable}" "%~dp0profile-configuration\\generate.py" stage --core {core} --arch {values.get("cuda_arch") or "75"}',
         "if errorlevel 1 exit /b 1",
         f"echo Staged %STRATA_PORTABLE_DIST%\\engines\\{core}",
@@ -244,10 +247,11 @@ def write_build_bat(core: str, values: dict | None = None) -> Path:
     return bat
 
 
-def find_built_exe(core: str) -> Path:
+def find_built_exe(core: str, *, build: Path | None = None) -> Path:
     spec = engine(core)
-    build = build_dir_for(core)
-    if not build.is_dir():
+    strict = build is not None
+    build = build if strict else build_dir_for(core)
+    if not strict and not build.is_dir():
         legacy = checkout_root() / f"build-{core}"
         if legacy.is_dir():
             build = legacy
@@ -260,7 +264,7 @@ def find_built_exe(core: str) -> Path:
     for path in candidates:
         if path.is_file():
             return path
-    if build.is_dir():
+    if not strict and build.is_dir():
         for name in names:
             hits = list(build.rglob(name if name.endswith(".exe") else name + ".exe"))
             if hits:
@@ -268,21 +272,30 @@ def find_built_exe(core: str) -> Path:
     raise FileNotFoundError(f"built program for {core} was not found under {build}")
 
 
+def cuda_bin() -> Path:
+    return Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA GPU Computing Toolkit/CUDA/v13.5/bin"
+
+
 def copy_cuda_dlls(dst: Path) -> None:
-    cuda = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA GPU Computing Toolkit" / "CUDA" / "v13.5" / "bin" / "x64"
     for name in CUDA_DLLS:
-        src = cuda / name
+        src = cuda_bin() / "x64" / name
         if src.is_file():
             shutil.copy2(src, dst / name)
 
 
 def stage_core(core: str, arch: str = "75") -> Path:
-    spec = engine(core)
     exe = find_built_exe(core)
     dist = default_dist()
     folder = dist / "engines" / core
     if folder.exists():
         shutil.rmtree(folder)
+    pack_core(core, arch, exe, folder)
+    ensure_runtime(dist)
+    return folder
+
+
+def pack_core(core: str, arch: str, exe: Path, folder: Path) -> None:
+    spec = engine(core)
     folder.mkdir(parents=True)
     shutil.copy2(exe, folder / spec["exe"])
     copy_cuda_dlls(folder)
@@ -297,8 +310,6 @@ def stage_core(core: str, arch: str = "75") -> Path:
         "build_dir": str(exe.parent),
     }
     (folder / "BUILD.json").write_text(json.dumps(stamp, indent=1), encoding="utf-8")
-    ensure_runtime(dist)
-    return folder
 
 
 def _skip_copy(directory: str, names: list[str]) -> set[str]:
@@ -338,17 +349,21 @@ def ensure_runtime(dist: Path) -> None:
         drop_copied_web(dist)
         return
     dist.mkdir(parents=True, exist_ok=True)
-    req = dist / "requirements.txt"
     for folder in ("config", "release", "models", "state", "cache/pip", "cache/uv", "tmp"):
         (dist / folder).mkdir(parents=True, exist_ok=True)
     ensure_uv_venv(dist, terminal / "requirements.txt")
-    shutil.copy2(terminal / "requirements.txt", req)
-    for name in ("serve", "strata_control", "tools", "data"):
-        copy_runtime_tree(terminal / name, dist / name)
+    copy_runtime_files(dist)
     drop_copied_web(dist)
     site = dist / "site-packages"
     if site.exists():
         shutil.rmtree(site)
+
+
+def copy_runtime_files(dist: Path) -> None:
+    terminal = checkout_root() / "terminal"
+    shutil.copy2(terminal / "requirements.txt", dist / "requirements.txt")
+    for name in ("serve", "strata_control", "tools", "data"):
+        copy_runtime_tree(terminal / name, dist / name)
 
 
 def find_uv() -> str:
@@ -397,7 +412,7 @@ def prepared_python(dist: Path) -> Path:
     return venv_python(dist)
 
 
-def ensure_uv_venv(dist: Path, req: Path) -> Path:
+def ensure_uv_venv(dist: Path, req: Path, *, cache: Path | None = None) -> Path:
     venv = dist / ".venv"
     py = venv_python(dist)
     marker = venv / ".requirements-ok"
@@ -406,7 +421,7 @@ def ensure_uv_venv(dist: Path, req: Path) -> Path:
         return py
     uv = find_uv()
     env = os.environ.copy()
-    env["UV_CACHE_DIR"] = str(dist / "cache" / "uv")
+    env["UV_CACHE_DIR"] = str(cache or dist / "cache" / "uv")
     env["TEMP"] = env["TMP"] = env["TMPDIR"] = str(dist / "tmp")
     env["UV_NO_PROGRESS"] = "1"
     if not py.is_file():
@@ -431,11 +446,11 @@ def ensure_uv_venv(dist: Path, req: Path) -> Path:
             raise RuntimeError("uv venv in the output directory failed")
     # A legacy 'ok' marker has no version information. Revalidate once during staging.
     marker.unlink(missing_ok=True)
-    installed = subprocess.run(
-        [uv, "pip", "install", "--python", str(py), "-r", str(req)],
-        check=False,
-        env=env,
-    )
+    command = [uv, "pip", "install", "--python", str(py), "-r", str(req)]
+    if cache is not None and subprocess.run([*command, "--offline"], env=env).returncode == 0:
+        marker.write_text(stamp + "\n", encoding="utf-8")
+        return py
+    installed = subprocess.run(command, check=False, env=env)
     if installed.returncode != 0:
         raise RuntimeError("uv pip install into the output directory failed")
     marker.write_text(stamp + "\n", encoding="utf-8")
@@ -1034,7 +1049,7 @@ def build_start_config(
     return cfg, engine_args
 
 
-def copy_portable_chat(dist: Path) -> None:
+def copy_portable_chat(dist: Path, *, program_only: bool = False) -> None:
     """Copy the portable Chat host and page into the output folder."""
     dist = Path(dist)
     web_src = HERE / "web"
@@ -1062,6 +1077,8 @@ def copy_portable_chat(dist: Path) -> None:
         dst = portable / name
         if src.resolve() != dst.resolve():
             shutil.copy2(src, dst)
+    if program_only:
+        return
     (dist / "chats").mkdir(parents=True, exist_ok=True)
     (dist / "chats" / "attachments").mkdir(parents=True, exist_ok=True)
     (dist / "tool-out").mkdir(parents=True, exist_ok=True)
@@ -1087,6 +1104,12 @@ def workspace_start_lines() -> list[str]:
         '"%STRATA_DIST%\\.venv\\Scripts\\python.exe" "%STRATA_DIST%\\portable\\portable_host.py" %*',
         "exit /b %errorlevel%",
     ]
+
+
+def write_workspace_launchers(dist: Path) -> None:
+    write_bat(dist / "ENV.bat", dist_env_lines())
+    write_bat(dist / "release" / "ENV.bat", ["@echo off", 'call "%~dp0..\\ENV.bat"', "goto :eof"])
+    write_bat(dist / "START.bat", workspace_start_lines())
 
 
 def write_chat_defaults(home: Path) -> Path:
@@ -1173,13 +1196,8 @@ def write_start_files(dist: Path, profile: dict, *, reuse_runtime: bool = False)
     config_name = "config.json"
     cfg_path = home / config_name
     cfg_path.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
-    write_bat(dist / "ENV.bat", dist_env_lines())
-    write_bat(
-        dist / "release" / "ENV.bat",
-        ["@echo off", 'call "%~dp0..\\ENV.bat"', "goto :eof"],
-    )
     copy_portable_chat(dist)
-    write_bat(dist / "START.bat", workspace_start_lines())
+    write_workspace_launchers(dist)
     write_chat_defaults(home)
     exe_rel = f"engines/{profile['core']}/{spec['exe']}"
     written = write_model_bats(home, exe_rel, f"models/{label}/{config_name}", engine_args, port)
