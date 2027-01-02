@@ -23,10 +23,20 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from generate import prepared_python  # noqa: E402
 from portable_store import FONT_SIZES, Store, inside  # noqa: E402
 from portable_tools import allowed_to_run, openai_tools, public_tools, run_tool, write_prompt  # noqa: E402
 
 CREATE_NO_WINDOW = 0x08000000
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# Requests to the local inference process must never go through a system proxy or follow a redirect.
+LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
 def output_root() -> Path:
@@ -36,16 +46,6 @@ def output_root() -> Path:
     if HERE.name == "portable":
         return HERE.parent.resolve()
     raise RuntimeError("Set STRATA_PORTABLE_ROOT to the output directory.")
-
-
-def venv_python(root: Path) -> Path:
-    win = root / ".venv" / "Scripts" / "python.exe"
-    if win.is_file():
-        return win
-    nix = root / ".venv" / "bin" / "python"
-    if nix.is_file():
-        return nix
-    raise FileNotFoundError(f"the output .venv is missing: {root}")
 
 
 def port_free(port: int, host: str = "127.0.0.1") -> bool:
@@ -252,6 +252,7 @@ def model_id_from_path(path: str) -> str | None:
 
 def api_request_body(payload: dict, label: str) -> dict:
     out = dict(payload)
+    out.pop("strata_mcp", None)
     out["model"] = label
     return out
 
@@ -420,7 +421,7 @@ class Runtime:
         if not port:
             return None
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=timeout) as resp:
+            with LOCAL_HTTP.open(f"http://127.0.0.1:{port}{path}", timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except (OSError, urllib.error.URLError, json.JSONDecodeError, TimeoutError, TypeError, ValueError):
             return None
@@ -693,9 +694,7 @@ class Runtime:
         home = self.store.model_home(label)
         if (home / "config.json").is_file():
             raise ValueError(f"{label} is already in this output folder")
-        os.environ["STRATA_PORTABLE_ROOT"] = str(self.root)
-        os.environ["STRATA_PORTABLE_DIST"] = str(self.root)
-        written = write_start_files(self.root, profile)
+        written = write_start_files(self.root, profile, reuse_runtime=True)
         return {"label": written["label"], "home": str(written["home"])}
 
     def start_add_model(self, raw: dict) -> None:
@@ -755,7 +754,7 @@ class Runtime:
         return str(Path(chosen).resolve()) if chosen else ""
 
     def _start_serve(self, label: str, config: Path) -> None:
-        python = venv_python(self.root)
+        python = prepared_python(self.root)
         server = inside(self.root, self.root / "serve" / "server.py")
         if not server.is_file():
             raise FileNotFoundError("serve/server.py is missing from the output directory")
@@ -782,10 +781,6 @@ class Runtime:
             str(ready),
         ]
         (self.root / "slots").mkdir(parents=True, exist_ok=True)
-        tools = self.store.tools()
-        mcp_path = self.store.write_mcp_config(tools)
-        if tools.get("mcp_enabled") and tools.get("mcp_servers"):
-            cmd.extend(["--mcp-config", str(mcp_path)])
         env = os.environ.copy()
         env["STRATA_PORTABLE_ROOT"] = str(self.root)
         env["STRATA_HOME"] = str(self.root)
@@ -820,7 +815,7 @@ class Runtime:
 
     def _health_body(self, port: int) -> dict | None:
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1.5) as resp:
+            with LOCAL_HTTP.open(f"http://127.0.0.1:{port}/health", timeout=1.5) as resp:
                 if resp.status != 200:
                     return None
                 return json.loads(resp.read().decode("utf-8"))
@@ -1128,8 +1123,7 @@ class Runtime:
         return {"label": label, "chat": defaults, "load": settings, "reloaded": reload}
 
     def mcp_status(self) -> dict:
-        data = self._serve_json("/mcp")
-        return data if isinstance(data, dict) else {"servers": [], "tools": 0}
+        return {"servers": [], "tools": 0, "offline": True}
 
     def serve_parent(self) -> Path:
         if (self.root / "serve" / "frontend.py").is_file():
@@ -1220,7 +1214,7 @@ class Runtime:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with LOCAL_HTTP.open(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return data if isinstance(data, dict) else {}
 
@@ -1251,8 +1245,7 @@ class Runtime:
         tools = openai_tools(settings)
         if tools:
             out["tools"] = tools
-        if settings.get("enabled") and settings.get("mcp_enabled") and settings.get("mcp_servers"):
-            out["strata_mcp"] = True
+        out.pop("strata_mcp", None)
         return out
 
     def _run_chat_tool(self, call: dict) -> str:
@@ -1260,9 +1253,7 @@ class Runtime:
         name = str(((call.get("function") or {}).get("name") or call.get("name") or ""))
         arguments = (call.get("function") or {}).get("arguments") if isinstance(call.get("function"), dict) else call.get("arguments")
         if name.startswith("mcp") or "__" in name:
-            if settings.get("mcp_enabled"):
-                return "error: MCP tools run in the model server"
-            return "error: MCP is off"
+            return "error: MCP is unavailable offline"
         if not allowed_to_run(settings, name):
             return f"error: {name} needs Always allow in Settings → Tools"
         return run_tool(name, arguments, root=self.root, store=self.store, runtime=self, settings=settings)
@@ -1350,7 +1341,7 @@ class Runtime:
                     },
                 )
 
-        with urllib.request.urlopen(req, timeout=600) as resp:
+        with LOCAL_HTTP.open(req, timeout=600) as resp:
             buf = b""
             while True:
                 if self.cancel.is_set():
@@ -1412,7 +1403,8 @@ class Runtime:
             return
         try:
             req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/cancel", method="POST", data=b"{}")
-            urllib.request.urlopen(req, timeout=2).read()
+            with LOCAL_HTTP.open(req, timeout=2) as resp:
+                resp.read()
         except (OSError, urllib.error.URLError):
             pass
 
@@ -1579,7 +1571,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/ui":
             return self._json(200, host.store.ui())
         if path == "/api/tools":
-            return self._json(200, public_tools(host.store.tools(), host.mcp_status()))
+            return self._json(200, public_tools(host.store.tools()))
         if path == "/api/skills":
             return self._json(200, host.store.skills())
         if path == "/api/mcp":
@@ -1765,7 +1757,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, host.store.save_ui(self._read_json()))
         if path == "/api/tools":
             saved = host.store.save_tools(self._read_json())
-            return self._json(200, public_tools(saved, host.mcp_status()))
+            return self._json(200, public_tools(saved))
         if path == "/api/skills":
             return self._json(200, host.store.save_skills(self._read_json()))
         self._json(404, {"error": "not found"})
@@ -1852,7 +1844,7 @@ class Handler(BaseHTTPRequestHandler):
         if accept:
             req.add_header("Accept", accept)
         try:
-            resp = urllib.request.urlopen(req, timeout=600)
+            resp = LOCAL_HTTP.open(req, timeout=600)
         except urllib.error.HTTPError as exc:
             data = exc.read()
             self.send_response(exc.code)

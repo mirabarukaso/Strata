@@ -6,16 +6,21 @@ and it is not the official installer.
 
 ## Official alignment
 
-Checked on 2026-12-31. This branch is rebased onto official [`Niko1221/Strata`](https://github.com/Niko1221/Strata)
-`main` **0.2.47** / engine **0.1.99** (`03bfd7fa6`, 2026-12-30). Engine sources under `engine/`,
-`include/`, `metal/`, and `sycl/` match official `main`. Portable changes are the path root,
-`CONFIG`, and the output-folder start.
+Checked on 2027-01-02. This branch includes official `Niko1221/Strata`
+`main` **0.2.49** / engine **0.1.101** at
+[`3a78c82f1`](https://github.com/Niko1221/Strata/commit/3a78c82f1db91b6caccec3d5a8b0a4a284372aa0).
+`engine/`, `app/` and `terminal/serve/web/` match that commit. Portable uses the engine
+and Python inference service, but neither builds nor ships the two official interfaces.
 
-Model support follows official `main`. NemoChonk uses the Ultra / Compact `.strata` packs and the
-ISTA-DASLab GSQ-RCO GGUFs. Hy4-Flash 1.0 still uses the `.strata` core `hy4`. Hy4.1-Flash GGUF
+The source update includes Qwen4, Glimmer, Inkling and NemoChonk changes. The portable
+launchers are listed in [the spec](docs/PORTABLE.md#cores).
+Hy4-Flash 1.0 still uses the `.strata` core `hy4`. Hy4.1-Flash GGUF
 uses the core `hy4-flash`. Start generation uses the official tokenizer rules. Chat, Models,
-API, and Settings stay on the portable page. Later rebases keep that page, may add a new official
-engine, and re-check the write rules in [docs/PORTABLE.md](docs/PORTABLE.md#rebase-onto-main).
+Skills, API and Settings stay on the portable page. See [how to sync](docs/PORTABLE.md#sync-with-official-main).
+
+**Updating an existing output:** pulling this branch does not update running programs.
+Stop Chat and the engines, back up your output, then use `CONFIG.bat` to rebuild the
+cores you use and regenerate Start files. See [upgrade steps](docs/PORTABLE.md#upgrade-an-existing-output).
 
 The official cover of `main` is kept as [README.official.md](README.official.md). Translations of that
 cover stay in [docs/lang/](docs/lang/).
@@ -28,8 +33,8 @@ scripts go in the output directory you choose. That folder must be outside the r
 
 Copy the output directory to another folder or another PC. Run `<output>\START.bat` to open Chat.
 Each model's engine start scripts stay in `<output>\models\<label>`. The program keeps its writes
-inside the output directory. Model files may stay in another folder; those paths are the only
-outside paths the start scripts use.
+inside the output directory by default. You can choose external model files, templates,
+tool workspaces and explicit path overrides.
 
 This branch does **not** run `setup.py`, `install.ps1`, the NSIS installer, or the Tauri app. It
 does not write uninstall entries, start-with-Windows entries, or the user PATH. It does not
@@ -180,10 +185,9 @@ The JSON config is `<output>\models\<label>\config.json`. Its `args` do not incl
 the start bat adds that flag. A vision section is written when vision is on and an mmproj
 file is set. `config-text.json` is the same start without that vision section.
 
-Tokenizer extract and Qwen4 prepare use the uv virtual environment in `<output>\.venv`. Staging a
-core or generating start files creates that environment with uv and installs `requirements.txt`
-into it. The first stage needs uv on the PC. The target PC should use the same Python version
-the venv was made with.
+Staging a core or generating Start files from CONFIG prepares `<output>\.venv` with uv.
+The copied WebUI reuses that environment for local model preparation. The target PC needs
+a compatible Python installation. It does not need uv for normal use.
 
 ## Environment
 
@@ -195,15 +199,11 @@ File-level changes versus `main`: [docs/PORTABLE_CHANGES.md](docs/PORTABLE_CHANG
 
 ## Network
 
-This branch does **not** block the network by default. There is no telemetry. Model files must
-already be on disk; the profile app does not download them.
-
-The first engine stage may use the network so uv can install Python packages into `<output>\.venv`.
-After that, a normal engine start stays local unless you point a client at an outside service.
-
-Optional offline start sets `STRATA_NO_ACQUIRE=1`, `STRATA_NO_AUTO_UPDATE=1`,
-`STRATA_UPDATE_CHECK=0`, and `STRATA_FEED_MODELS=0`. The evaluation is in
-[docs/PORTABLE.md](docs/PORTABLE.md#network).
+Only explicit build or CONFIG preparation may use PyPI to install Python dependencies.
+Normal starts, model loading and **Add model** do not run uv, check for updates or fetch
+models. Chat runs the inference service offline. MCP is inactive; saved settings stay on disk.
+The page listens on this PC by default. LAN is opt-in and external links open only on click.
+See [network limits](docs/PORTABLE.md#network).
 
 ## Official Strata
 

@@ -9,7 +9,7 @@ import unittest
 import urllib.error
 import urllib.request
 from unittest import mock
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -134,6 +134,9 @@ class PortableChatStore(unittest.TestCase):
         self.assertIn("Sampling &amp; Penalties", page)
         self.assertIn("Environment", page)
         self.assertIn("Tools", page)
+        self.assertIn("MCP is unavailable offline", page)
+        self.assertNotIn("set-mcp-on", page + script)
+        self.assertNotRegex(page, r'<(?:script|link|img)\b[^>]*(?:src|href)="(?:https?:)?//')
         self.assertIn("Skills", page)
         self.assertIn("About", page)
         self.assertIn("1.1.0", page)
@@ -188,6 +191,39 @@ class PortableChatStore(unittest.TestCase):
         self.assertNotIn("load_model(last)", host)
         self.assertNotIn("stdout\": subprocess.PIPE", host)
         self.assertNotIn("CREATE_NO_WINDOW", host.split("def _start_serve")[1].split("def _health")[0])
+
+    def test_offline_load_ignores_legacy_mcp_settings_but_keeps_local_tools(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            runtime = portable_host.Runtime(root)
+            old = {"enabled": True, "mcp_enabled": True, "mcp_servers": {"old": {"url": "https://example.invalid"}}}
+            runtime.store.tools_path().write_text(json.dumps(old), encoding="utf-8")
+            saved = runtime.store.save_tools({"workspace": str(root), "mcp_servers": {}})
+            self.assertEqual(saved["mcp_servers"], old["mcp_servers"])
+            public = portable_tools.public_tools(saved)
+            self.assertFalse(public["mcp_enabled"])
+            self.assertEqual(public["mcp_servers"], {})
+            self.assertNotIn("mcp", [group["key"] for group in public["groups"]])
+            (root / "serve").mkdir(exist_ok=True)
+            (root / "serve/server.py").touch()
+            with mock.patch.object(portable_host, "prepared_python", return_value=Path(sys.executable)), \
+                    mock.patch.object(portable_host, "next_port", return_value=18080), \
+                    mock.patch.object(portable_host.subprocess, "Popen") as start, \
+                    mock.patch.object(runtime, "_health", return_value=True), \
+                    mock.patch.object(runtime, "_health_body", return_value={}), \
+                    mock.patch.object(runtime, "_serve_json", side_effect=AssertionError("MCP status request")):
+                start.return_value.poll.return_value = None
+                runtime._start_serve("demo", root / "config.json")
+                cmd = start.call_args.args[0]
+                self.assertIn("--offline", cmd)
+                self.assertEqual(cmd[cmd.index("--host") + 1], "127.0.0.1")
+                self.assertNotIn("--mcp-config", cmd)
+                self.assertFalse((root / "mcp-config.json").exists())
+                self.assertTrue(runtime.mcp_status()["offline"])
+                body = runtime._chat_tools_body({"strata_mcp": True})
+                self.assertNotIn("strata_mcp", body)
+                self.assertTrue(body["tools"])
+                self.assertNotIn("strata_mcp", portable_host.api_request_body({"strata_mcp": True}, "demo"))
 
     def test_apply_defaults_fills_missing_request_fields(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -462,6 +498,27 @@ class PortableChatStore(unittest.TestCase):
             folders = {item["id"] for item in packed["skills"]}
             self.assertIn("alpha-skill", folders)
             self.assertIn("beta-skill", folders)
+
+    def test_loopback_inference_ignores_proxies_and_refuses_redirects(self):
+        seen = []
+
+        class Redirect(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.path)
+                self.send_response(302 if self.path == "/health" else 200)
+                self.send_header("Location", "/elsewhere")
+                self.end_headers()
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Redirect) as httpd, tempfile.TemporaryDirectory() as raw:
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            try:
+                host = portable_host.Runtime(Path(raw))
+                with mock.patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:1", "no_proxy": ""}), \
+                        mock.patch.object(urllib.request.ProxyHandler, "proxy_open", side_effect=AssertionError("proxy")):
+                    self.assertIsNone(host._health_body(httpd.server_port))
+                self.assertEqual(seen, ["/health"])
+            finally:
+                httpd.shutdown()
 
     def test_host_catalog_banner_and_api_key(self):
         with tempfile.TemporaryDirectory() as raw:

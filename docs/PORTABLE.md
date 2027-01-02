@@ -4,8 +4,8 @@ This page is the spec for the `portable` branch. The cover page is [README.md](.
 The file-level change list is [PORTABLE_CHANGES.md](PORTABLE_CHANGES.md). Official install docs
 stay on [INSTALL.md](INSTALL.md) and [SOURCE_INSTALL.md](SOURCE_INSTALL.md).
 
-Checked on 2026-12-31. The tree is rebased onto official `main` 0.2.47 / engine 0.1.99
-(`03bfd7fa6`). Engine sources match that official commit. Model support follows official `main`.
+See [official alignment](../README.md#official-alignment) for the verified upstream revision.
+The engine sources follow that commit. The launchers below describe what CONFIG exposes.
 
 The branch keeps a source checkout, locally built engine cores, and a copyable output folder
 outside the repo. It does not ship the Tauri app or the NSIS installer, and it does not run `setup.py`.
@@ -35,7 +35,7 @@ outside the repo.
   portable/                          page host and the generator copies used by Models Add
   chats/                             shared chat history, including skills added for that conversation
   ui.json                            Chat font size, width, last model, port, access
-  tools.json                         tool calling, MCP servers, workspace, write folders
+  tools.json                         local tools, workspace, write folders; old MCP settings stay inactive
   tool-out/                          default Chat write folder when Tool workspace is the output folder
   skills.json                        on/off flags for the skills in skills/
   skills/<name>/SKILL.md             one folder per skill, plus any extra files
@@ -156,7 +156,7 @@ The CMake flags for the chosen core are added by the generator. You do not type 
    menu with the last 10 chosen paths. Choose skill opens a list of existing skills for this
    conversation. A picked skill stays at the top of the Chat bar like a pending file and can
    be removed before send. A missing file is reported as no longer available.
-   Deleting a chat, a pending attachment, an MCP server, a skill, or a generated model shows a red confirm
+   Deleting a chat, a pending attachment, a skill, or a generated model shows a red confirm
    icon, then deletes on the second click. Chat history stays in `<output>\chats`
    and is shared across models. While a reply streams, the live chat stays in memory and
    is written to disk about once a second, then again when the reply ends. Chat shows a context ring and live tok/s. A model that has Chat decode
@@ -197,8 +197,8 @@ The CMake flags for the chosen core are added by the generator. You do not type 
    `--serve` line protocol.
 
 The page sources live in `profile-configuration/web`. Start generation copies that folder to
-`<output>\web`. Official `terminal/serve/web` stays the `main` chat page and is not edited on
-this branch, so a later rebase does not have to merge the two pages.
+`<output>\web`. Official `app/` and `terminal/serve/web/` stay in the checkout for comparison
+and tests. Portable does not build, copy or start them. A refresh removes stale `serve/web/`.
 
 If an older compile staged engines in `<checkout>\dist`, start generation copies those engine
 folders into the output directory when they are missing there.
@@ -275,9 +275,24 @@ A GGUF can yield a tokenizer with `terminal/tools/strata_tokenizer.py`. Chat nee
 uses the official tokenizer rules. A GGUF whose `tokenizer.ggml.pre` name is not one of those
 rules stops generation.
 
-The first stage or start creates `<output>\.venv` with uv and installs `terminal/requirements.txt`
-into that environment. That is not `setup.py`. Tokenizer extract uses `<output>\.venv\Scripts\python.exe`.
-The copied folder needs the same Python version the venv was made with.
+Staging or generating Start files from CONFIG prepares `<output>\.venv` with uv using
+`terminal/requirements.txt`. A stamp records the dependency lines. Comments and blank lines
+do not trigger an install. Old `ok` stamps are checked once by uv at the next preparation.
+The copied folder needs a compatible Python installation. Add model and Load check the
+prepared environment without invoking uv. If the interpreter, runtime files or current
+stamp are missing, return to CONFIG on the build PC.
+
+## Upgrade an existing output
+
+1. Stop the WebUI and model processes. Back up the output, including chats, skills and model
+   settings. Updating git alone leaves your existing runtime and engines untouched.
+2. Open `CONFIG.bat` in the updated checkout. Choose the same external output folder.
+   Generate and run the BUILD bats for the cores you use, including `vision` if needed.
+3. On Start, check the model, template, mmproj and context for each label and regenerate its
+   start files. This refreshes the shared Python service, portable host, WebUI and `ENV.bat`.
+   It does not download the original models.
+4. Run `<output>\START.bat`. Check the actual engine versions in About before loading a
+   model. If you moved a model or mmproj, regenerate the label with its new absolute path.
 
 ## Core check
 
@@ -320,12 +335,17 @@ presets, pip cache, and the source model folder would still land in the user pro
 | `STRATA_TUNE_DIR` | `<root>\state\tuning` | `<state_base>/tuning` |
 | `STRATA_TIMESKIP_DIR` | `<root>\state\time-skip` | `<state_base>/time-skip` |
 | `STRATA_HOME` | the root | unset |
+| `STRATA_CACHE_DIR` / `XDG_CACHE_HOME` | `<root>\cache` | engine or user cache |
+| `CUDA_CACHE_PATH` | `<root>\cache\cuda` | driver default |
 | `PIP_CACHE_DIR` | `<root>\cache\pip` | pip's own cache |
 | `PYTHONNOUSERSITE` | `1` | unset |
-| `TEMP` / `TMP` | `<root>\tmp` for this process | the system temp folder |
+| `TEMP` / `TMP` / `TMPDIR` | `<root>\tmp` for this process | the system temp folder |
 
 `state_base()` is `<root>\state` when the portable root is set. Runtime, tuning, and time-skip
 then follow that folder unless their own `STRATA_*` variable is set.
+The backend probe cache follows `STRATA_COMPONENTS_DIR`. The vision reader uses
+`<root>\tmp` even if the output path contains spaces. The engine reads the combined
+image file by a relative path from the output folder.
 
 ## What stays on the machine
 
@@ -360,17 +380,18 @@ is the one you pass, and the Start page writes the copyable output folder. `setu
 
 ## Network
 
-There is no telemetry. See [SAFETY.md](SAFETY.md).
+Only explicit staging or CONFIG preparation may use PyPI. Models, projectors and page
+assets are local. Normal starts and Add model do not install packages or check feeds.
+The host talks directly to `serve/server.py --offline` on `127.0.0.1`, bypassing system
+proxies and refusing redirects. Remote image fetches and MCP are disabled. Old MCP
+settings stay on disk; local tools are still available.
 
-| Host | When it is used on this branch | Existing switch |
-| --- | --- | --- |
-| PyPI | First engine stage or start, if `<output>\.venv` still needs `requirements.txt` | Use an already filled `.venv` |
-| huggingface.co / modelscope.cn | Not used by the portable start scripts. You supply the model file. | Do not run `setup.py` or `strata launch` |
-| GitHub Releases | Not used by CONFIG, BUILD, or start | Do not run the official updater |
+LAN is opt-in for the page and its API, not for the internal Python service. Links in
+About and Chat open on click. These are application defaults, not an OS firewall for
+the browser, user commands or other software.
 
-This stage does **not** block the network by default. A first uv install can still reach PyPI.
-
-Optional offline start (`START-OFFLINE.bat` or `START-TEXT-OFFLINE.bat`) sets:
+All starts use `ENV.bat`. The older `START-OFFLINE.bat` and `START-TEXT-OFFLINE.bat`
+still work. The shared settings are:
 
 - `STRATA_NO_ACQUIRE=1`
 - `STRATA_NO_AUTO_UPDATE=1`
@@ -390,48 +411,11 @@ Recorded during planning, then used for this branch.
   `STRATA_NVCC` to v13.5.
 - Disk: C: about 49 GB free, F: about 484 GB free. Models and large caches must not go on C:.
 
-## Rebase onto `main`
+## Sync with official main
 
-This tree is rebased onto official `main` 0.2.47 / engine 0.1.99 (`03bfd7fa6`).
-Replay later rebases with [`.cursor/skills/portable-build/SKILL.md`](../.cursor/skills/portable-build/SKILL.md)
-and the module list in [`.cursor/skills/portable-build/modules.md`](../.cursor/skills/portable-build/modules.md).
-
-Keep these checks on every later rebase:
-
-- Chat, Models, API, and Settings stay on the portable page. Do not reconnect the official
-  desktop app or official `terminal/serve/web`.
-- A new official engine or model path may be added. After that, re-check the portable
-  constraints.
-- Unset `STRATA_PORTABLE_ROOT` keeps the official defaults.
-- Writes stay in gitignored generated files, or in the user-chosen output directory outside
-  the repo.
-- Model files stay read-only. Do not write `pack/` beside a model, AppData, or the user cache.
-  Do not call `setup.py`. Do not restore `START-HERE.bat` or `UPDATE.bat`.
-- Output `START.bat` opens the portable page. Each model's `START.bat` uses the engine
-  `--serve` line protocol. The output directory keeps no official `serve/web` copy.
-- Stop and ask if a constraint is broken, official code rewrites a path function, or a new
-  feature must change portable start semantics.
-
-1. Keep `README.official.md` as the official cover. If `main` changed `README.md`, copy that
-   new text into `README.official.md`. Keep this branch's portable `README.md`.
-2. Keep `docs/PORTABLE.md` and `docs/PORTABLE_CHANGES.md`.
-3. Re-apply `STRATA_PORTABLE_ROOT` handling in:
-   - `terminal/strata_control/paths.py` (`state_base`)
-   - `terminal/setup.py` (`settings_path`, `data_folder`, `data_folder_in_place`)
-   - `terminal/strata_control/discovery.py` (`own_settings_file`, `data_dir`)
-   - `terminal/strata_control/private_files.py` (portable root is a user-owned folder)
-   - `terminal/strata_control/engine_component.py` (`components_dir`)
-   - `terminal/strata_control/profiles.py` (`profile_dir`)
-   - `terminal/strata_cli/connections.py` (`connection_dir`)
-   - `terminal/serve/server.py` (rocBLAS cache)
-   - matching copies: `terminal/strata_cli/handover.py`, `terminal/tools/strata_mcp.py`
-4. Re-add `CLEAN.bat`, `CONFIG.bat`, and `profile-configuration/`, including
-   `profile-configuration/web`. Keep generated `BUILD-*.bat` out of git. Do not restore
-   `PORTABLE-*.bat`, `START-HERE.bat`, or `UPDATE.bat` on this branch. Do not edit official
-   `terminal/serve/web`.
-5. Point tests that read the official cover at `README.official.md`. Skip tests that need
-   `START-HERE.bat` or `UPDATE.bat` when those files are absent.
-6. Confirm that with `STRATA_PORTABLE_ROOT` unset, settings, data, components, state, profiles,
-   and cache still use the `main` defaults.
-7. Run only the short portable tests named in the skill. Do not run the long
-   `python tools/check` completeness suite unless asked.
+Use the [portable-build workflow](../.cursor/skills/portable-build/SKILL.md) and its
+[module checks](../.cursor/skills/portable-build/modules.md). Merge a pinned upstream commit
+on a temporary branch for published work. Reserve rebase for unpublished linear commits.
+Compare the result against the pinned SHA, not the fork's `main`. Verify both path modes,
+model launchers and offline behavior before fast-forwarding `portable`. Only push that
+branch to the fork when requested. Never force-push or update either `main`.

@@ -1314,8 +1314,6 @@ function toolsPayload() {
     permission_mode: $("set-tools-mode").value,
     workspace: $("set-tools-workspace").value,
     write_roots: writeRootValues(),
-    mcp_enabled: $("set-mcp-on").checked,
-    mcp_servers: current.mcp_servers || {},
     always_allow: current.always_allow || [],
     disabled: current.disabled || [],
     disabled_groups: current.disabled_groups || [],
@@ -1343,15 +1341,13 @@ async function fillToolsPage() {
     permission_mode: data.permission_mode,
     workspace: data.workspace,
     write_roots: data.write_roots || [],
-    mcp_enabled: data.mcp_enabled,
-    mcp_servers: data.mcp_servers || {},
     always_allow: [],
     disabled: [],
     disabled_groups: [],
     shown_args: {},
   };
   (data.groups || []).forEach((group) => {
-    if (!group.enabled && group.key !== "mcp") state.tools.disabled_groups.push(group.key);
+    if (!group.enabled) state.tools.disabled_groups.push(group.key);
     (group.tools || []).forEach((tool) => {
       if (tool.always_allow) state.tools.always_allow.push(tool.name);
       if (!tool.enabled) state.tools.disabled.push(tool.name);
@@ -1362,20 +1358,7 @@ async function fillToolsPage() {
   $("set-tools-mode").value = data.permission_mode || "auto";
   $("set-tools-workspace").value = data.workspace || "";
   renderWriteRoots(data.write_roots || []);
-  $("set-mcp-on").checked = Boolean(data.mcp_enabled);
-  renderMcpServers(data.mcp_servers || {});
   renderToolsGroups(data.groups || []);
-}
-
-function renderMcpServers(servers) {
-  const names = Object.keys(servers || {});
-  $("mcp-servers").innerHTML = names.length
-    ? names
-        .map(
-          (name) => `<div class="mcp-row"><div><strong>${escapeText(name)}</strong><div class="quiet">${escapeText((servers[name] && (servers[name].command || servers[name].url)) || "")}</div></div><button type="button" class="btn" data-mcp-del="${escapeText(name)}">Remove</button></div>`
-        )
-        .join("")
-    : '<p class="quiet">No MCP servers yet.</p>';
 }
 
 function renderToolsGroups(groups) {
@@ -1926,7 +1909,7 @@ async function boot() {
   ["set-port", "set-access", "set-width"].forEach((id) => {
     $(id).addEventListener("change", () => saveEnvSettings());
   });
-  ["set-tools-on", "set-tools-mode", "set-tools-workspace", "set-mcp-on"].forEach((id) => {
+  ["set-tools-on", "set-tools-mode", "set-tools-workspace"].forEach((id) => {
     $(id).addEventListener("change", () => saveTools());
   });
   $("write-roots").addEventListener("change", (event) => {
@@ -1945,30 +1928,6 @@ async function boot() {
     row.innerHTML = '<input type="text" data-write-root placeholder="Folder in the tool workspace"><button type="button" class="btn" data-write-root-del>Remove</button>';
     $("write-roots").appendChild(row);
     row.querySelector("[data-write-root]").focus();
-  };
-  $("mcp-add").onclick = async () => {
-    const name = ($("mcp-name").value || "").trim();
-    if (!name) return;
-    const servers = Object.assign({}, (state.tools && state.tools.mcp_servers) || {});
-    servers[name] = {
-      command: $("mcp-command").value.trim(),
-      args: $("mcp-args").value.trim(),
-      url: $("mcp-url").value.trim(),
-    };
-    state.tools.mcp_servers = servers;
-    $("set-mcp-on").checked = true;
-    await saveTools();
-    $("mcp-name").value = $("mcp-command").value = $("mcp-args").value = $("mcp-url").value = "";
-  };
-  $("mcp-servers").onclick = async (event) => {
-    const btn = event.target.closest("[data-mcp-del]");
-    if (!btn) return;
-    event.stopPropagation();
-    if (!armConfirmDelete(btn, "mcp:" + btn.dataset.mcpDel)) return;
-    const servers = Object.assign({}, (state.tools && state.tools.mcp_servers) || {});
-    delete servers[btn.dataset.mcpDel];
-    state.tools.mcp_servers = servers;
-    await saveTools();
   };
   $("tools-groups").onchange = async (event) => {
     const enable = event.target.closest("[data-tool-enable]");
@@ -1992,7 +1951,6 @@ async function boot() {
       if (!group.checked) state.tools.disabled_groups.push(key);
       const text = group.closest(".switch-row") && group.closest(".switch-row").querySelector(".switch-text");
       if (text) text.textContent = group.checked ? "On" : "Off";
-      if (key === "mcp") $("set-mcp-on").checked = group.checked;
     }
     await saveTools();
   };
@@ -2092,7 +2050,7 @@ async function boot() {
       $("attach-skill").hidden = true;
       $("attach-skill-btn").setAttribute("aria-expanded", "false");
     }
-    if (state.confirmDelete && event.target.closest("[data-del], [data-att-remove], [data-mcp-del], [data-skill-del], [data-model-del]") !== state.confirmDelete.button) {
+    if (state.confirmDelete && event.target.closest("[data-del], [data-att-remove], [data-skill-del], [data-model-del]") !== state.confirmDelete.button) {
       clearConfirmDelete();
     }
     if (!$("chat-params").hidden && !event.target.closest(".model-chip-wrap") && event.target !== $("model-status") && !event.target.closest("#chat-params")) {

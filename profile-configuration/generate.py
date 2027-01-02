@@ -1,8 +1,9 @@
-"""Write compile bats, stage engine cores into dist, and write start bats. Does not download."""
+"""Stage engines and write launchers. Only checkout preparation may install dependencies."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -24,6 +25,12 @@ SKIP_DIR_NAMES = {"__pycache__", ".pytest_cache", ".mypy_cache", "fixtures", "vi
 CUDA_DLLS = ("cublas64_13.dll", "cublasLt64_13.dll", "cudart64_13.dll")
 SHARD_NAME = re.compile(r"^(?P<stem>.+)-(?P<no>\d{5})-of-(?P<count>\d{5})\.gguf$", re.I)
 PLE_TENSOR = "per_layer_token_embd.weight"
+OFFLINE_ENV = (
+    'set "STRATA_NO_ACQUIRE=1"',
+    'set "STRATA_NO_AUTO_UPDATE=1"',
+    'set "STRATA_UPDATE_CHECK=0"',
+    'set "STRATA_FEED_MODELS=0"',
+)
 
 
 def checkout_root() -> Path:
@@ -323,24 +330,22 @@ def drop_copied_web(dist: Path) -> None:
 
 
 def ensure_runtime(dist: Path) -> None:
+    """Refresh from CONFIG/build. An output copy is never an installer."""
     dist = Path(dist)
-    dist.mkdir(parents=True, exist_ok=True)
     terminal = checkout_root() / "terminal"
+    if HERE.name == "portable" or not terminal.is_dir():
+        prepared_python(dist)
+        drop_copied_web(dist)
+        return
+    dist.mkdir(parents=True, exist_ok=True)
     req = dist / "requirements.txt"
-    if terminal.is_dir():
-        for name in ("serve", "strata_control", "tools", "data"):
-            copy_runtime_tree(terminal / name, dist / name)
-        drop_copied_web(dist)
-        shutil.copy2(terminal / "requirements.txt", req)
-    elif not ((dist / "tools").is_dir() and (dist / "serve").is_dir() and (dist / "strata_control").is_dir()):
-        raise FileNotFoundError("the output runtime is missing. Generate the start files from the source checkout first.")
-    else:
-        drop_copied_web(dist)
-        if not req.is_file():
-            raise FileNotFoundError(f"requirements.txt is missing from {dist}")
     for folder in ("config", "release", "models", "state", "cache/pip", "cache/uv", "tmp"):
         (dist / folder).mkdir(parents=True, exist_ok=True)
-    ensure_uv_venv(dist, req)
+    ensure_uv_venv(dist, terminal / "requirements.txt")
+    shutil.copy2(terminal / "requirements.txt", req)
+    for name in ("serve", "strata_control", "tools", "data"):
+        copy_runtime_tree(terminal / name, dist / name)
+    drop_copied_web(dist)
     site = dist / "site-packages"
     if site.exists():
         shutil.rmtree(site)
@@ -370,13 +375,39 @@ def venv_python(dist: Path) -> Path:
     return Path(dist) / ".venv" / "bin" / "python"
 
 
+def requirements_stamp(req: Path) -> str:
+    # Ignore comments, including inline ones, but keep URL fragments and version markers.
+    lines = (re.sub(r"(^|\s+)#.*", "", line).strip() for line in req.read_text(encoding="utf-8").splitlines())
+    pins = "\n".join(line for line in lines if line)
+    return hashlib.sha256(pins.encode("utf-8")).hexdigest()
+
+
+def venv_ready(dist: Path, stamp: str) -> bool:
+    marker = dist / ".venv" / ".requirements-ok"
+    return venv_python(dist).is_file() and marker.is_file() and marker.read_text(encoding="utf-8").strip() == stamp
+
+
+def prepared_python(dist: Path) -> Path:
+    """Validate the copied runtime without resolving uv, installing or refreshing files."""
+    req = dist / "requirements.txt"
+    if (not req.is_file() or not (dist / "serve" / "server.py").is_file()
+            or not all((dist / name).is_dir() for name in ("tools", "strata_control"))
+            or not venv_ready(dist, requirements_stamp(req))):
+        raise RuntimeError("The portable runtime is missing or out of date. Run CONFIG.bat and generate Start files again.")
+    return venv_python(dist)
+
+
 def ensure_uv_venv(dist: Path, req: Path) -> Path:
-    uv = find_uv()
     venv = dist / ".venv"
     py = venv_python(dist)
     marker = venv / ".requirements-ok"
+    stamp = requirements_stamp(req)
+    if venv_ready(dist, stamp):
+        return py
+    uv = find_uv()
     env = os.environ.copy()
     env["UV_CACHE_DIR"] = str(dist / "cache" / "uv")
+    env["TEMP"] = env["TMP"] = env["TMPDIR"] = str(dist / "tmp")
     env["UV_NO_PROGRESS"] = "1"
     if not py.is_file():
         if venv.exists():
@@ -398,15 +429,16 @@ def ensure_uv_venv(dist: Path, req: Path) -> Path:
         )
         if created.returncode != 0 or not py.is_file():
             raise RuntimeError("uv venv in the output directory failed")
-    if not marker.is_file():
-        installed = subprocess.run(
-            [uv, "pip", "install", "--python", str(py), "-r", str(req)],
-            check=False,
-            env=env,
-        )
-        if installed.returncode != 0:
-            raise RuntimeError("uv pip install into the output directory failed")
-        marker.write_text("ok\n", encoding="utf-8")
+    # A legacy 'ok' marker has no version information. Revalidate once during staging.
+    marker.unlink(missing_ok=True)
+    installed = subprocess.run(
+        [uv, "pip", "install", "--python", str(py), "-r", str(req)],
+        check=False,
+        env=env,
+    )
+    if installed.returncode != 0:
+        raise RuntimeError("uv pip install into the output directory failed")
+    marker.write_text(stamp + "\n", encoding="utf-8")
     return py
 
 
@@ -662,29 +694,35 @@ def dist_env_lines() -> list[str]:
         'for %%I in ("%STRATA_DIST%") do set "STRATA_DIST=%%~fI"',
         'set "STRATA_PORTABLE_ROOT=%STRATA_DIST%"',
         'set "STRATA_HOME=%STRATA_DIST%"',
+        *OFFLINE_ENV,
         'set "PYTHONUTF8=1"',
         'set "PYTHONNOUSERSITE=1"',
         'set "VIRTUAL_ENV=%STRATA_DIST%\\.venv"',
         'set "PYTHONPATH=%STRATA_DIST%;%STRATA_DIST%\\tools"',
         'set "PATH=%STRATA_DIST%\\.venv\\Scripts;%PATH%"',
-        'set "STRATA_SETTINGS_FILE=%STRATA_DIST%\\config\\settings.json"',
-        'set "STRATA_DATA_DIR=%STRATA_DIST%\\data"',
-        'set "STRATA_COMPONENTS_DIR=%STRATA_DIST%\\components"',
-        'set "STRATA_INSTALL_DIR=%STRATA_DIST%\\install"',
-        'set "STRATA_RUNTIME_DIR=%STRATA_DIST%\\state\\runtime"',
-        'set "STRATA_PROFILE_DIR=%STRATA_DIST%\\config\\profiles"',
-        'set "STRATA_PRESET_DIR=%STRATA_DIST%\\config\\presets"',
-        'set "STRATA_LAUNCH_PRESET_DIR=%STRATA_DIST%\\config\\launch-presets"',
-        'set "STRATA_CONNECTION_DIR=%STRATA_DIST%\\config\\connections"',
-        'set "STRATA_TUNE_DIR=%STRATA_DIST%\\state\\tuning"',
-        'set "STRATA_TIMESKIP_DIR=%STRATA_DIST%\\state\\time-skip"',
+        'if not defined STRATA_SETTINGS_FILE set "STRATA_SETTINGS_FILE=%STRATA_DIST%\\config\\settings.json"',
+        'if not defined STRATA_DATA_DIR set "STRATA_DATA_DIR=%STRATA_DIST%\\data"',
+        'if not defined STRATA_COMPONENTS_DIR set "STRATA_COMPONENTS_DIR=%STRATA_DIST%\\components"',
+        'if not defined STRATA_INSTALL_DIR set "STRATA_INSTALL_DIR=%STRATA_DIST%\\install"',
+        'if not defined STRATA_RUNTIME_DIR set "STRATA_RUNTIME_DIR=%STRATA_DIST%\\state\\runtime"',
+        'if not defined STRATA_PROFILE_DIR set "STRATA_PROFILE_DIR=%STRATA_DIST%\\config\\profiles"',
+        'if not defined STRATA_PRESET_DIR set "STRATA_PRESET_DIR=%STRATA_DIST%\\config\\presets"',
+        'if not defined STRATA_LAUNCH_PRESET_DIR set "STRATA_LAUNCH_PRESET_DIR=%STRATA_DIST%\\config\\launch-presets"',
+        'if not defined STRATA_CONNECTION_DIR set "STRATA_CONNECTION_DIR=%STRATA_DIST%\\config\\connections"',
+        'if not defined STRATA_TUNE_DIR set "STRATA_TUNE_DIR=%STRATA_DIST%\\state\\tuning"',
+        'if not defined STRATA_TIMESKIP_DIR set "STRATA_TIMESKIP_DIR=%STRATA_DIST%\\state\\time-skip"',
+        'if not defined STRATA_CACHE_DIR set "STRATA_CACHE_DIR=%STRATA_DIST%\\cache"',
+        'set "XDG_CACHE_HOME=%STRATA_DIST%\\cache"',
+        'set "CUDA_CACHE_PATH=%STRATA_DIST%\\cache\\cuda"',
         'set "PIP_CACHE_DIR=%STRATA_DIST%\\cache\\pip"',
         'mkdir "%STRATA_DIST%\\config" 2>nul',
         'mkdir "%STRATA_DIST%\\state" 2>nul',
         'mkdir "%STRATA_DIST%\\cache\\pip" 2>nul',
+        'mkdir "%STRATA_DIST%\\cache\\cuda" 2>nul',
         'mkdir "%STRATA_DIST%\\tmp" 2>nul',
         'set "TEMP=%STRATA_DIST%\\tmp"',
         'set "TMP=%STRATA_DIST%\\tmp"',
+        'set "TMPDIR=%STRATA_DIST%\\tmp"',
         'set "PATH=%STRATA_DIST%\\engines\\vision;%PATH%"',
         "goto :eof",
     ]
@@ -731,10 +769,7 @@ def write_model_bats(
         [
             "@echo off",
             "setlocal",
-            'set "STRATA_NO_ACQUIRE=1"',
-            'set "STRATA_NO_AUTO_UPDATE=1"',
-            'set "STRATA_UPDATE_CHECK=0"',
-            'set "STRATA_FEED_MODELS=0"',
+            *OFFLINE_ENV,
             f'call "%~dp0{stem}.bat" %*',
             "exit /b %errorlevel%",
         ],
@@ -1042,7 +1077,7 @@ def workspace_start_lines() -> list[str]:
         'cd /d "%~dp0"',
         'call "%~dp0ENV.bat"',
         'if not exist "%STRATA_DIST%\\.venv\\Scripts\\python.exe" (',
-        "  echo the output .venv is missing. Stage a core or generate the start files again.",
+        "  echo The output .venv is missing. Run CONFIG.bat and generate Start files again.",
         "  exit /b 1",
         ")",
         'if not exist "%STRATA_DIST%\\portable\\portable_host.py" (',
@@ -1064,13 +1099,16 @@ def write_chat_defaults(home: Path) -> Path:
     return path
 
 
-def write_start_files(dist: Path, profile: dict) -> dict:
+def write_start_files(dist: Path, profile: dict, *, reuse_runtime: bool = False) -> dict:
     spec = engine(profile["core"])
     if not spec["start_fields"]:
         raise RuntimeError(f"{profile['core']} is a support core, not a model engine")
     dist = Path(dist)
-    dist.mkdir(parents=True, exist_ok=True)
-    adopt_legacy_engines(dist)
+    if reuse_runtime:
+        prepared_python(dist)
+    else:
+        dist.mkdir(parents=True, exist_ok=True)
+        adopt_legacy_engines(dist)
     label = slug(profile.get("label") or Path(profile["model"]).stem)
     model = resolve_model(Path(profile["model"]))
     shards = gguf_shards(model) if model.suffix.lower() == ".gguf" else [model]
@@ -1096,12 +1134,14 @@ def write_start_files(dist: Path, profile: dict) -> dict:
     if mmproj is None:
         vision = "off"
     start_profile = {**profile, "label": label, "vision": vision, "mmproj": str(mmproj) if mmproj else ""}
-    ensure_start_vision_bat(dist, start_profile)
+    if not reuse_runtime:
+        ensure_start_vision_bat(dist, start_profile)
     problems = check_core(dist, start_profile)
     if problems:
         raise RuntimeError("\n".join(problems))
 
-    ensure_runtime(dist)
+    if not reuse_runtime:
+        ensure_runtime(dist)
     drop_copied_web(dist)
     home = adopt_legacy_model_files(dist, label)
     tokenizer = extract_tokenizer(model, home)
@@ -1174,7 +1214,8 @@ def write_start_files(dist: Path, profile: dict) -> dict:
         "shards": [str(path) for path in shards],
         "ple": str(ple),
     }
-    save_profile("start", label, saved)
+    if not reuse_runtime:
+        save_profile("start", label, saved)
     (home / "profile.json").write_text(json.dumps(saved, indent=1), encoding="utf-8")
     result = {
         "config": cfg_path,

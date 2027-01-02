@@ -1,6 +1,7 @@
 """Profile catalog, compile bats, start bats, and core-setting checks for the portable branch."""
 
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -17,6 +18,7 @@ if str(PROFILE) not in sys.path:
 import catalog  # noqa: E402
 import check  # noqa: E402
 import generate  # noqa: E402
+import portable_host  # noqa: E402
 import settings  # noqa: E402
 
 
@@ -315,6 +317,11 @@ class PortableProfiles(unittest.TestCase):
             self.assertNotIn("setup.py", engine)
             for key in ("STRATA_NO_ACQUIRE=1", "STRATA_NO_AUTO_UPDATE=1", "STRATA_UPDATE_CHECK=0", "STRATA_FEED_MODELS=0"):
                 self.assertIn(key, offline)
+                self.assertIn(key, env)
+            self.assertIn(r'call "%~dp0ENV.bat"', written["workspace_start"].read_text(encoding="utf-8"))
+            self.assertIn(r'if not defined STRATA_CACHE_DIR set "STRATA_CACHE_DIR=%STRATA_DIST%\cache"', env)
+            self.assertIn(r'CUDA_CACHE_PATH=%STRATA_DIST%\cache\cuda', env)
+            self.assertIn(r'TMPDIR=%STRATA_DIST%\tmp', env)
             self.assertTrue((dist / "engines" / "flash-next" / "strata.exe").is_file())
             text_cfg = json.loads((home / "config-text.json").read_text(encoding="utf-8"))
             self.assertNotIn("vision", text_cfg)
@@ -445,23 +452,28 @@ class PortableProfiles(unittest.TestCase):
         except FileNotFoundError:
             self.skipTest("uv is not installed")
         with tempfile.TemporaryDirectory() as raw:
-            dist = Path(raw) / "dist"
+            dist = Path(raw) / "portable output"
             generate.ensure_runtime(dist)
-            py = generate.venv_python(dist)
+            generate.copy_portable_chat(dist)
+            py = generate.prepared_python(dist)
             self.assertTrue(py.is_file(), py)
             self.assertTrue((dist / ".venv" / ".requirements-ok").is_file())
             self.assertFalse((dist / "site-packages").exists())
             self.assertTrue((dist / "serve" / "server.py").is_file())
             self.assertFalse((dist / "serve" / "web").exists())
             self.assertTrue((REPO / "terminal" / "serve" / "web" / "index.html").is_file())
-            done = subprocess.run(
-                [str(py), "-c", "import jinja2, numpy, yaml; print('ok')"],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            self.assertIn("ok", done.stdout)
+            self.assertFalse((dist / "app").exists())
+            env = {**os.environ, "PYTHONUTF8": "1", "STRATA_PORTABLE_ROOT": str(dist),
+                   "PYTHONPATH": os.pathsep.join((str(dist), str(dist / "tools")))}
+            for args, expected in (
+                (["-c", "import jinja2, numpy, yaml; from portable import portable_host as host; "
+                        "print(host.prepared_python(host.output_root()))"], str(py)),
+                (["serve/server.py", "--help"], "--offline"),
+            ):
+                done = subprocess.run([str(py), *args], cwd=dist, env=env, timeout=60,
+                                      capture_output=True, encoding="utf-8", errors="replace")
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn(expected, done.stdout)
 
     def test_split_gguf_writes_the_ple_shard_into_the_start_config(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -784,15 +796,70 @@ class PortableProfiles(unittest.TestCase):
     def test_copied_output_keeps_runtime_when_the_checkout_is_absent(self):
         with tempfile.TemporaryDirectory() as raw:
             dist = Path(raw) / "out"
-            for name in ("serve", "tools", "strata_control"):
+            for name in ("serve", "tools", "strata_control", "release"):
                 (dist / name).mkdir(parents=True)
             (dist / "serve" / "server.py").write_text("copied", encoding="utf-8")
-            (dist / "requirements.txt").write_text("ok\n", encoding="utf-8")
-            with mock.patch.object(generate, "checkout_root", return_value=Path(raw) / "missing-checkout"), \
-                    mock.patch.object(generate, "ensure_uv_venv"):
+            generate.copy_portable_chat(dist)
+            _plant_core(dist, "flash-next")
+            model = _write_gguf(Path(raw) / "demo.gguf")
+            profile = {"model": str(model), "label": "demo", "core": "flash-next", "cuda_arch": "75"}
+            req = dist / "requirements.txt"
+            req.write_text("example==1\n", encoding="utf-8")
+            py = generate.venv_python(dist)
+            py.parent.mkdir(parents=True)
+            py.touch()
+            marker = dist / ".venv" / ".requirements-ok"
+            runtime = portable_host.Runtime(dist)
+            with mock.patch.object(generate, "HERE", dist / "portable"), \
+                    mock.patch.object(generate, "find_uv", side_effect=AssertionError("uv lookup")), \
+                    mock.patch.object(subprocess, "run", side_effect=AssertionError("unexpected command")), \
+                    mock.patch.object(generate, "extract_tokenizer", return_value=dist / "models/demo/tokenizer"):
+                for value in (None, "ok", "stale"):
+                    if value:
+                        marker.write_text(value, encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, "CONFIG.bat"):
+                        runtime.add_model(profile)
+                    self.assertFalse((dist / "models/demo/config.json").exists())
+                marker.write_text(generate.requirements_stamp(req), encoding="utf-8")
+                req.write_text("# new release\nexample==1  # same pin\n", encoding="utf-8")
                 generate.ensure_runtime(dist)
+                self.assertEqual(runtime.add_model(profile)["label"], "demo")
+                self.assertTrue((dist / "models/demo/config.json").is_file())
+                self.assertFalse((dist / "app").exists())
+                py.unlink()
+                with self.assertRaisesRegex(RuntimeError, "CONFIG.bat"):
+                    runtime.add_model({**profile, "label": "another"})
             self.assertEqual((dist / "serve" / "server.py").read_text(encoding="utf-8"), "copied")
             self.assertFalse((dist / "serve" / "web").exists())
+
+    def test_stage_rechecks_legacy_or_changed_pins_only_and_never_marks_failure_ready(self):
+        with tempfile.TemporaryDirectory() as raw:
+            dist = Path(raw)
+            py = generate.venv_python(dist)
+            py.parent.mkdir(parents=True)
+            py.touch()
+            marker = dist / ".venv" / ".requirements-ok"
+            marker.write_text("ok\n", encoding="utf-8")
+            req = dist / "requirements.txt"
+            req.write_text("example==1\n", encoding="utf-8")
+            with mock.patch.object(generate, "find_uv", return_value="uv") as lookup, \
+                    mock.patch.object(subprocess, "run") as run:
+                run.return_value.returncode = 0
+                self.assertEqual(generate.ensure_uv_venv(dist, req), py)
+                self.assertEqual(run.call_args.args[0][:3], ["uv", "pip", "install"])
+                self.assertEqual(run.call_args.kwargs["env"]["UV_CACHE_DIR"], str(dist / "cache/uv"))
+                req.write_text("# comment only\nexample==1\n", encoding="utf-8")
+                generate.ensure_uv_venv(dist, req)
+                lookup.assert_called_once()
+                run.assert_called_once()
+                req.write_text("example==2\n", encoding="utf-8")
+                run.return_value.returncode = 1
+                with self.assertRaisesRegex(RuntimeError, "uv pip install"):
+                    generate.ensure_uv_venv(dist, req)
+                self.assertFalse(marker.exists())
+                run.return_value.returncode = 0
+                generate.ensure_uv_venv(dist, req)
+                self.assertTrue(generate.venv_ready(dist, generate.requirements_stamp(req)))
 
     def test_copied_portable_folder_can_refresh_the_page_files(self):
         with tempfile.TemporaryDirectory() as raw:

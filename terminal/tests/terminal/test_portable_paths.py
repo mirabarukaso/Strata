@@ -97,6 +97,31 @@ class PortablePaths(unittest.TestCase):
                 from strata_control.paths import portable_path
                 self.assertEqual(portable_path("cache", "rocblas-generic"), root / "cache" / "rocblas-generic")
 
+    def test_vision_work_and_geni_path_stay_under_a_root_with_spaces(self):
+        from serve.server import Vision, combined_embeddings_path
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve() / "portable output"
+            with mock.patch.dict(os.environ, {"STRATA_PORTABLE_ROOT": str(root)}):
+                folder = Vision.work_dir()
+                self.assertEqual(folder.parent, root / "tmp")
+                with mock.patch.object(Path, "cwd", return_value=root):
+                    combined = combined_embeddings_path(folder, 1)
+                self.assertFalse(combined.is_absolute())
+                self.assertNotIn(" ", str(combined))
+                self.assertEqual((root / combined).parent, folder)
+
+    def test_backend_probe_cache_follows_portable_components_and_explicit_override(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "out"
+            local = Path(d) / "appdata"
+            env = {"STRATA_PORTABLE_ROOT": str(root), "LOCALAPPDATA": str(local)}
+            chosen = Path(d) / "chosen"
+            for folder, overrides in ((root / "components", {}), (chosen, {"STRATA_COMPONENTS_DIR": str(chosen)})):
+                engine_component._backend_disk_write(("card",), ("cuda", "probe"), {**env, **overrides})
+                self.assertTrue((folder / ".backend-cache.json").is_file())
+                self.assertFalse(local.exists())
+
     def test_explicit_strata_variables_still_win(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d) / "portable-root"

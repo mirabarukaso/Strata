@@ -216,7 +216,6 @@ BUILTIN_TOOLS = [
 GROUP_LABELS = {
     "browser": "Browser",
     "custom": "Custom",
-    "mcp": "MCP",
     "server": "Server",
 }
 
@@ -275,28 +274,15 @@ def openai_tools(settings: dict) -> list[dict]:
     return out
 
 
-def public_tools(settings: dict, mcp_status: dict | None = None) -> dict:
+def public_tools(settings: dict) -> dict:
     disabled = set(settings.get("disabled") or [])
     groups_off = set(settings.get("disabled_groups") or [])
     always = set(settings.get("always_allow") or [])
     shown = settings.get("shown_args") or {}
     groups = []
-    for key in ("browser", "custom", "mcp", "server"):
+    for key in ("browser", "custom", "server"):
         members = []
-        if key == "mcp":
-            servers = settings.get("mcp_servers") or {}
-            status_servers = (mcp_status or {}).get("servers") if isinstance(mcp_status, dict) else None
-            if isinstance(status_servers, list) and status_servers:
-                for server in status_servers:
-                    if not isinstance(server, dict):
-                        continue
-                    for tool in server.get("tools") or []:
-                        name = tool.get("name") if isinstance(tool, dict) else str(tool)
-                        members.append(_public_member(name, "mcp", name, name in disabled, name in always, shown.get(name) or ""))
-            else:
-                for name in servers:
-                    members.append(_public_member(str(name), "mcp", str(name), str(name) in disabled, str(name) in always, ""))
-        elif key != "custom":
+        if key != "custom":
             for item in BUILTIN_TOOLS:
                 if item["group"] != key:
                     continue
@@ -316,7 +302,7 @@ def public_tools(settings: dict, mcp_status: dict | None = None) -> dict:
             {
                 "key": key,
                 "label": GROUP_LABELS[key],
-                "enabled": key not in groups_off and (key != "mcp" or bool(settings.get("mcp_enabled"))),
+                "enabled": key not in groups_off,
                 "tools": members,
             }
         )
@@ -325,10 +311,10 @@ def public_tools(settings: dict, mcp_status: dict | None = None) -> dict:
         "permission_mode": settings.get("permission_mode") or "auto",
         "workspace": settings.get("workspace") or "",
         "write_roots": list(settings.get("write_roots") or []),
-        "mcp_enabled": bool(settings.get("mcp_enabled")),
-        "mcp_servers": settings.get("mcp_servers") or {},
+        "mcp_enabled": False,
+        "mcp_servers": {},
         "groups": groups,
-        "mcp_status": mcp_status or {"servers": [], "tools": 0},
+        "mcp_status": {"servers": [], "tools": 0, "offline": True},
     }
 
 

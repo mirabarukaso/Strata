@@ -766,22 +766,9 @@ class Store:
                 data[key] = [str(item) for item in raw[key]]
         if isinstance(raw.get("shown_args"), dict):
             data["shown_args"] = {str(k): str(v) for k, v in raw["shown_args"].items()}
-        if "mcp_enabled" in raw:
-            data["mcp_enabled"] = bool(raw["mcp_enabled"])
-        if isinstance(raw.get("mcp_servers"), dict):
-            data["mcp_servers"] = _clean_mcp_servers(raw["mcp_servers"])
+        # Preserve legacy MCP settings on disk, but never activate or export them offline.
         write_json(self.tools_path(), data)
-        self.write_mcp_config(data)
         return self.tools()
-
-    def mcp_config_path(self) -> Path:
-        return inside(self.root, self.root / "mcp-config.json")
-
-    def write_mcp_config(self, data: dict | None = None) -> Path:
-        data = data or self.tools()
-        servers = data.get("mcp_servers") if data.get("mcp_enabled") else {}
-        write_json(self.mcp_config_path(), {"mcpServers": servers or {}})
-        return self.mcp_config_path()
 
     def skills_path(self) -> Path:
         return inside(self.root, self.root / "skills.json")
@@ -1533,31 +1520,3 @@ def _clean_write_roots(raw) -> list[str]:
         seen.add(text)
         out.append(text)
     return out
-
-
-def _clean_mcp_servers(raw: dict) -> dict:
-    servers = {}
-    for name, item in raw.items():
-        if not isinstance(item, dict):
-            continue
-        key = str(name).strip()
-        if not key:
-            continue
-        command = str(item.get("command") or "").strip()
-        url = str(item.get("url") or "").strip()
-        if not command and not url:
-            continue
-        entry = {}
-        if command:
-            entry["command"] = command
-            args = item.get("args")
-            if isinstance(args, str):
-                entry["args"] = [part for part in args.split() if part]
-            elif isinstance(args, list):
-                entry["args"] = [str(part) for part in args]
-            if isinstance(item.get("env"), dict):
-                entry["env"] = {str(k): str(v) for k, v in item["env"].items()}
-        if url:
-            entry["url"] = url
-        servers[key] = entry
-    return servers

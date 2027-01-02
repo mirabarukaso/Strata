@@ -28,7 +28,7 @@ Allowed files: `terminal/strata_control/paths.py`.
 
 Must stay: unset or empty `STRATA_PORTABLE_ROOT` returns `None` and leaves `state_base()` on the official default. A dedicated `STRATA_*` variable still wins.
 
-Rebase check: `test_portable_paths.py` and `test_state_paths.py`.
+Sync check: `test_portable_paths.py` and `test_state_paths.py`.
 
 ## setup.py paths
 
@@ -52,7 +52,7 @@ Allowed files: `terminal/strata_control/discovery.py`.
 
 Must stay: `STRATA_SETTINGS_FILE` still wins for settings. A settings `data_dir` still wins. `STRATA_DATA_DIR` wins over `<root>/data` when settings name no folder. Unset root keeps official defaults and still syncs with the desktop app.
 
-Rebase check: replay the insert if the official functions still have the same shape.
+Sync check: replay the insert if the official functions still have the same shape.
 
 ## private_files.py
 
@@ -64,7 +64,7 @@ Allowed files: `terminal/strata_control/private_files.py`.
 
 Must stay: do not make unrelated folders user-owned.
 
-Rebase check: both the Windows and POSIX root lists still include `STRATA_PORTABLE_ROOT`.
+Sync check: both the Windows and POSIX root lists still include `STRATA_PORTABLE_ROOT`.
 
 ## engine_component.py and handover.py
 
@@ -76,7 +76,7 @@ Allowed files: `terminal/strata_control/engine_component.py`, `terminal/strata_c
 
 Must stay: `STRATA_COMPONENTS_DIR` still wins. Official package pin and resolve logic stays official.
 
-Sync check: keep the two copies of `components_dir()` in sync without reverting changes to package resolution.
+Sync check: keep the two copies of `components_dir()` in sync without reverting changes to package resolution. The backend probe's `.backend-cache.json` follows the chosen components directory.
 
 ## profiles.py and connections.py
 
@@ -88,15 +88,15 @@ Allowed files: `terminal/strata_control/profiles.py`, `terminal/strata_cli/conne
 
 Must stay: `STRATA_PROFILE_DIR` and `STRATA_CONNECTION_DIR` still win.
 
-Rebase check: replay the insert after the dedicated env var.
+Sync check: replay the insert after the dedicated env var.
 
-## serve/server.py cache
+## serve/server.py cache and vision scratch
 
 Official default: rocBLAS generic cache is `$XDG_CACHE_HOME/strata/rocblas-generic` or `~/.cache/strata/rocblas-generic`.
 
-Portable change: when the portable root is set, that cache is `<root>/cache/rocblas-generic`.
+Portable change: when the portable root is set, that cache is `<root>/cache/rocblas-generic`. `Vision.work_dir()` stays in `<root>/tmp`, even with spaces. `combined_embeddings_path()` avoids shared memory outside the root and passes a relative file name to GENI when the two processes share the root as their working directory.
 
-Allowed files: `terminal/serve/server.py` around the rocBLAS cache helper.
+Allowed files: `terminal/serve/server.py` around those three path helpers.
 
 Must stay: official HTTP start still uses `serve/server.py` when the portable start path is not used. Portable does not rewrite official serve defaults, seeds, or engine launch policy.
 
@@ -112,7 +112,7 @@ Allowed files: `terminal/tools/strata_mcp.py`.
 
 Must stay: `STRATA_SETTINGS_FILE` still wins. Official MCP catalog behavior stays official.
 
-Rebase check: replay the insert if official kept the same method shape.
+Sync check: replay the insert if official kept the same method shape.
 
 ## Cover and install entry points
 
@@ -124,7 +124,7 @@ Allowed files: `README.md`, `README.official.md`, `START-HERE.bat`, `UPDATE.bat`
 
 Must stay: `docs/lang/` stays the official translation. Tests that need the missing bats skip when those files are absent.
 
-Rebase check: copy the new official `README.md` to `README.official.md`. Keep portable `README.md`. Update the official alignment block at the top of portable `README.md`. Do not restore the deleted bats.
+Sync check: copy the new official `README.md` to `README.official.md`. Keep portable `README.md`. Update the official alignment block at the top of portable `README.md`. Do not restore the deleted bats.
 
 ## Profile window
 
@@ -136,7 +136,7 @@ Allowed files: `CONFIG.bat`, `profile-configuration/`.
 
 Must stay: output directory outside the repo. Compile uses CUDA 13.5 and Visual Studio 2022. Generated `BUILD-*.bat` stays gitignored. `profile-configuration/settings.json` and `profile-configuration/config.log` stay gitignored.
 
-Rebase check: CONFIG still finds 64-bit Python 3.10+. Catalog cores still match engines this tree can build. `hy4` is the Hy4-Flash 1.0 `.strata` engine. `hy4-flash` is the Hy4.1 GGUF engine. If official adds another CUDA core that portable should expose, stop and ask before widening catalog scope.
+Sync check: CONFIG still finds 64-bit Python 3.10+. Catalog cores still match engines this tree can build. `hy4` is the Hy4-Flash 1.0 `.strata` engine. `hy4-flash` is the Hy4.1 GGUF engine. If official adds another CUDA core that portable should expose, stop and ask before widening catalog scope.
 
 ## Compile and start artifacts
 
@@ -148,7 +148,7 @@ Allowed files: `CLEAN.bat`, `.gitignore`, `profile-configuration/generate.py`.
 
 Must stay: models are not copied into the output folder. Start JSON `args` do not include `--serve`. Empty mmproj forces text-only. Missing vision with mmproj writes `BUILD-vision.bat` for Flash-Next and Qwen4. Each startable core writes the flags its own launcher takes. An mmproj start writes both the picture bats and the text-only bats. A split Qwen4 GGUF writes `--ple-gguf` to the shard that holds the PLE table. Official `terminal/serve/web` stays the official page and is not edited. Portable page sources stay in `profile-configuration/web`. The output folder does not keep a copied `serve/web`. A model's `START.bat` starts the engine line protocol. The output `START.bat` starts portable Chat. Deleting a generated model removes `<output>/models/<label>` only.
 
-Rebase check: generated start bats still set `STRATA_PORTABLE_ROOT` to the output folder. Tokenizer extract still uses `<output>\.venv\Scripts\python.exe`. Per-model files stay under `models/<label>`. A model's `START.bat` does not call `serve/server.py`. Official `terminal/serve/web` is not edited.
+Sync check: all start bats call the shared `ENV.bat` to set `STRATA_PORTABLE_ROOT` and disable acquisition and updates. Models → Add uses the copied Python runtime, not CONFIG or uv. Per-model files stay under `models/<label>`. A model's `START.bat` does not call `serve/server.py`. Official `terminal/serve/web` is not edited.
 
 ## Tests
 
@@ -160,7 +160,7 @@ Allowed files: those test files, plus `test_cyrillic_paths.py`, `test_packaging_
 
 Must stay: unset-root assertions still match official defaults.
 
-Rebase check: version tests follow the official product and engine numbers, and still read `README.official.md`.
+Sync check: `test_tui2_023_versions.py` compares the portable alignment with the app, engine, Terminal, AGENTS and official covers. Check the provider rows in `test_inkling_lineup.py` when upstream changes the official cover.
 
 ## Docs
 
