@@ -1,6 +1,22 @@
-# Portable module对照
+# Portable patch inventory
 
-Each module lists the official default, the portable change, files that may change, behavior that must stay, and the rebase check.
+Use the same checks for merge and rebase. Allowed files refer to portable edits, not the upstream changes being imported. Replay a path hook when precedence is clear. Stop for a decision if the new path semantics cannot satisfy both modes.
+
+## Upstream models and interfaces
+
+Keep `engine/`, `app/` and `terminal/serve/web/` at the pinned target. The last two are source references only. Do not copy desktop updates, downloads or UI assets into portable. Keep the upstream Python inference service.
+
+Compare `engine/CMakeLists.txt`, family targets and argument parsers with `profile-configuration/catalog.py`, `check.py` and `generate.py`. Check `terminal/tools/strata_tokenizer.py`, GGUF loaders, Qwen4 prepare, `terminal/serve/*_kind.py` and `server.py` against generated JSON and host requests. Check added session, spill and disk-cache defaults even when no portable file conflicts.
+
+Sync check: `test_portable_make_run.py` and the affected tokenizer/serve tests. Check Flash-Next `--native`, Qwen4 split PLE shard, MTP and optional vision, Glimmer and NemoChonk `--model`, Inkling `--native`, and separate Hy4 `.strata` vs Hy4.1 GGUF targets. Use the core rather than the exe name. Hy4.1 pack, tokenizer and session cache belong in `models/<label>`.
+
+## Offline runtime and WebUI
+
+`profile-configuration/generate.py` owns dependency preparation, the shared environment and staging. Only explicit CONFIG/build may run uv. The copied host must reuse the prepared venv without uv or a checkout. Check dependency changes, not just the presence of a marker. Keep generated `ENV.bat` rooted at its own location.
+
+`portable_host.py` serves `web/`, loads one model through `serve/server.py --offline` on loopback and exposes `/inference/v1`. `portable_store.py` owns history, settings and skills. `portable_tools.py` enforces local tool access. Existing MCP settings must not activate MCP in offline mode. Keep manual links, opt-in LAN and local static assets; never add remote page dependencies.
+
+Sync check: `test_portable_make_run.py` and `test_portable_chat.py`. Test new and refreshed output, missing dependencies, offline model addition, old MCP settings, API key handling, local tools, read-only source models and no official UI. The [spec](../../../docs/PORTABLE.md) covers Chat and Settings behavior.
 
 ## Path root
 
@@ -24,7 +40,7 @@ Allowed files: `terminal/setup.py`.
 
 Must stay: portable start scripts do not call `setup.py`. Unset root keeps the official folders. `STRATA_SETTINGS_FILE` still wins.
 
-Rebase check: if official rewrote `settings_path()` or `data_folder()`, stop for human judgment. Otherwise replay the `portable_path` insert.
+Sync check: inspect `settings_path()` and both data folder functions for new defaults. Test unset, root and explicit paths.
 
 ## discovery.py paths
 
@@ -60,7 +76,7 @@ Allowed files: `terminal/strata_control/engine_component.py`, `terminal/strata_c
 
 Must stay: `STRATA_COMPONENTS_DIR` still wins. Official package pin and resolve logic stays official.
 
-Rebase check: if official rewrote `components_dir()`, stop for human judgment. Keep the two copies in sync.
+Sync check: keep the two copies of `components_dir()` in sync without reverting changes to package resolution.
 
 ## profiles.py and connections.py
 
@@ -84,7 +100,7 @@ Allowed files: `terminal/serve/server.py` around the rocBLAS cache helper.
 
 Must stay: official HTTP start still uses `serve/server.py` when the portable start path is not used. Portable does not rewrite official serve defaults, seeds, or engine launch policy.
 
-Rebase check: if official moved or rewrote the cache helper, stop for human judgment. Otherwise replay the portable cache branch.
+Sync check: trace the cache helper and replay the portable branch. Check new service paths and `--offline` behavior separately.
 
 ## strata_mcp.py paths
 
@@ -102,7 +118,7 @@ Rebase check: replay the insert if official kept the same method shape.
 
 Official default: `README.md` is the official cover. Source install uses `START-HERE.bat` or `setup.sh`. `UPDATE.bat` is the official update stub.
 
-Portable change: official cover moves to `README.official.md`. Portable `README.md` documents CONFIG, the output folder, and the official `main` version this branch is rebased onto. This branch deletes `START-HERE.bat`, `UPDATE.bat`, and `PORTABLE-*.bat`.
+Portable change: official cover moves to `README.official.md`. Portable `README.md` documents CONFIG, the output folder, and the verified upstream commit. This branch omits `START-HERE.bat`, `UPDATE.bat`, and `PORTABLE-*.bat`.
 
 Allowed files: `README.md`, `README.official.md`, `START-HERE.bat`, `UPDATE.bat`, tests that read the official cover.
 
@@ -156,4 +172,4 @@ Allowed files: those two docs, portable `README.md`, and this skill.
 
 Must stay: no unmeasured speed claims. `docs/lang/` is not rewritten.
 
-Rebase check: the rebase section of `docs/PORTABLE.md` still matches this skill.
+Sync check: the sync section of `docs/PORTABLE.md` links to this skill. Keep alignment details only in `README.md`.
